@@ -5,6 +5,8 @@ Provides `swarm start`, `swarm status`, and `swarm ask` commands.
 
 from __future__ import annotations
 
+import asyncio
+import signal
 from pathlib import Path
 
 import typer
@@ -12,6 +14,7 @@ from rich.console import Console
 
 from swarm.app import SwarmApp
 from swarm.config.loader import ConfigError, load_config
+from swarm.inference.manager import ModelDownloadRefused
 
 app = typer.Typer(
     name="swarm",
@@ -22,8 +25,17 @@ app = typer.Typer(
 console = Console()
 
 
+def _load_app(config_path: Path) -> SwarmApp:
+    """Load and validate configuration, returning a SwarmApp instance."""
+    try:
+        return SwarmApp(config_path, confirm_download=typer.confirm)
+    except ConfigError as exc:
+        console.print(f"[red]Configuration error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+
 @app.command()
-def start(
+async def start(
     config: str = typer.Option(
         "configs/swarm.yaml",
         "--config",
@@ -31,13 +43,32 @@ def start(
         help="Path to the swarm YAML configuration file.",
     ),
 ) -> None:
-    """Start the swarm application and validate the environment."""
+    """Start the swarm application and launch the MLX-LM inference server."""
     config_path = Path(config)
+    app_instance = _load_app(config_path)
+
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+
+    def _request_shutdown() -> None:
+        console.print("\n[yellow]Shutdown requested...[/yellow]")
+        stop_event.set()
+
+    # Register signal handlers for graceful shutdown.
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _request_shutdown)
+        except (NotImplementedError, OSError):
+            # Signal handlers may not be available (e.g. on Windows).
+            pass
+
     try:
-        app_instance = SwarmApp(config_path)
-        app_instance.start()
-    except ConfigError as exc:
-        console.print(f"[red]Configuration error:[/red] {exc}")
+        await app_instance.start()
+    except ModelDownloadRefused as exc:
+        console.print(f"[red]Download refused:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]Startup failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
     status = app_instance.status()
@@ -45,7 +76,18 @@ def start(
     console.print(f"  Runtime mode: {status['runtime_mode']}")
     console.print(f"  Inference provider: {status['inference_provider']}")
     console.print(f"  Model: {status['model_id']}")
-    console.print("  Inference server startup is handled in a later milestone.")
+    console.print(f"  Inference running: {status['inference_running']}")
+    console.print(f"  Inference ready: {status['inference_ready']}")
+    if status["inference_pid"]:
+        console.print(f"  Inference PID: {status['inference_pid']}")
+
+    # Wait until shutdown is requested.
+    await stop_event.wait()
+
+    # Graceful shutdown.
+    console.print("[yellow]Stopping swarm...[/yellow]")
+    await app_instance.stop()
+    console.print("[green]Swarm stopped.[/green]")
 
 
 @app.command()
@@ -71,6 +113,11 @@ def status(
     console.print(f"  Runtime mode: {info['runtime_mode']}")
     console.print(f"  Inference provider: {info['inference_provider']}")
     console.print(f"  Inference endpoint: {info['inference_host']}:{info['inference_port']}")
+    console.print(f"  Inference running: {info['inference_running']}")
+    console.print(f"  Inference ready: {info['inference_ready']}")
+    console.print(f"  Inference owner: {info['inference_owner']}")
+    if info["inference_pid"]:
+        console.print(f"  Inference PID: {info['inference_pid']}")
     console.print(f"  Model: {info['model_id']}")
     console.print(f"  Max tokens: {info['max_tokens']}")
 
