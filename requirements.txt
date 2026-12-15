@@ -1,0 +1,7 @@
+mlx-lm>=0.0.30
+httpx>=0.27.0
+pydantic>=2.9.0
+PyYAML>=6.0.2
+typer[all]>=0.12.0
+pytest>=8.0.0
+pytest-asyncio>=0.24.0

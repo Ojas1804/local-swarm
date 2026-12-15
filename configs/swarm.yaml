@@ -1,0 +1,18 @@
+runtime:
+  mode: managed
+  shutdown_grace_seconds: 10
+
+inference:
+  provider: mlx-lm
+  python_path: .venv/bin/python
+  host: 127.0.0.1
+  port: 8080
+  startup_timeout_seconds: 180
+
+model:
+  id: mlx-community/Qwen3-4B-4bit
+  max_tokens: 2048
+
+scheduler:
+  max_concurrent_requests_per_model: 1
+  request_timeout_seconds: 120

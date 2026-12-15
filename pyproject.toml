@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-swarm"
+version = "0.1.0"
+description = "Lightweight, local-first multi-agent orchestration runtime for Apple Silicon"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Ojas Srivastava" }]
+license = { text = "MIT" }
+dependencies = [
+    "mlx-lm>=0.0.30",
+    "httpx>=0.27.0",
+    "pydantic>=2.9.0",
+    "PyYAML>=6.0.2",
+    "typer[all]>=0.12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+swarm = "swarm.main:app"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["swarm*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
