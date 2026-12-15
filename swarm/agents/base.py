@@ -8,12 +8,12 @@ which decides what executes next.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TaskStatus(str, Enum):
@@ -59,15 +59,14 @@ class Task(BaseModel):
         description="Task IDs that must complete before this one.",
     )
     status: TaskStatus = Field(default=TaskStatus.PENDING)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     started_at: Optional[datetime] = Field(default=None)
     completed_at: Optional[datetime] = Field(default=None)
     agent_id: Optional[str] = Field(default=None)
     result: Optional["AgentResult"] = Field(default=None)
     error: Optional[str] = Field(default=None)
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
 
 class AgentResult(BaseModel):
@@ -91,7 +90,7 @@ class AgentResult(BaseModel):
         default_factory=dict, description="Extra result metadata."
     )
     error: Optional[str] = Field(default=None)
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class Agent(BaseModel):
@@ -120,8 +119,7 @@ class Agent(BaseModel):
         default_factory=set, description="Permitted operations/tools."
     )
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     async def execute(self, task: Task, context: dict[str, Any]) -> AgentResult:
         """Execute a task with the given context.
