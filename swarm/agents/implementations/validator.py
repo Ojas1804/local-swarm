@@ -1,0 +1,31 @@
+"""Validator agent: checks outputs, runs tests, and identifies errors."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from swarm.agents.implementations.base import InferenceAgent
+from swarm.inference.client import ModelProvider
+
+
+class Validator(InferenceAgent):
+    """Validator agent.
+
+    Primary capability: check outputs, run tests, and identify errors.
+    """
+
+    def __init__(self, model_provider: ModelProvider) -> None:
+        super().__init__(
+            id="validator",
+            name="Validator",
+            capabilities={"validation", "testing", "error_detection"},
+            system_prompt=(
+                "You are a Validator agent. Your job is to check outputs, "
+                "run tests, and identify errors. You are meticulous and "
+                "skeptical, verifying that results meet requirements and "
+                "catching mistakes others might miss. Always report both "
+                "what passed and what failed, with specific evidence."
+            ),
+            permissions={"read", "execute_tests"},
+            model_provider=model_provider,
+        )
