@@ -14,7 +14,9 @@ from rich.console import Console
 
 from swarm.app import SwarmApp
 from swarm.config.loader import ConfigError, load_config
+from swarm.inference.client import ModelProvider
 from swarm.inference.manager import ModelDownloadRefused
+from swarm.inference.types import Message
 
 app = typer.Typer(
     name="swarm",
@@ -123,7 +125,7 @@ def status(
 
 
 @app.command(name="ask")
-def ask(
+async def ask(
     prompt: str = typer.Argument(..., help="The request to send to the swarm."),
     config: str = typer.Option(
         "configs/swarm.yaml",
@@ -132,16 +134,54 @@ def ask(
         help="Path to the swarm YAML configuration file.",
     ),
 ) -> None:
-    """Send a request to the swarm (placeholder until inference works)."""
+    """Send a request to the swarm and stream the model's response."""
     config_path = Path(config)
     try:
-        load_config(config_path)
+        swarm_config = load_config(config_path)
     except ConfigError as exc:
         console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    console.print("[yellow]swarm ask is a placeholder until inference is implemented.[/yellow]")
-    console.print(f"  Prompt: {prompt}")
+    provider = ModelProvider(
+        host=swarm_config.inference.host,
+        port=swarm_config.inference.port,
+        model_id=swarm_config.model.id,
+        timeout_seconds=float(swarm_config.scheduler.request_timeout_seconds),
+    )
+
+    try:
+        healthy = await provider.health()
+        if not healthy:
+            console.print(
+                "[red]Inference server is not healthy. "
+                "Run `swarm start` first.[/red]"
+            )
+            raise typer.Exit(code=1)
+
+        console.print(f"[dim]Model:[/dim] {swarm_config.model.id}")
+        console.print(f"[dim]Prompt:[/dim] {prompt}")
+        console.print("[green]Response:[/green] ", end="")
+
+        messages = [Message(role="user", content=prompt)]
+        full_response = ""
+        async for delta in provider.stream(messages):
+            console.print(delta, end="")
+            full_response += delta
+
+        console.print()  # newline after streaming
+        if provider.last_usage:
+            usage = provider.last_usage
+            console.print(
+                f"[dim]Tokens:[/dim] "
+                f"prompt={usage['prompt_tokens']}, "
+                f"completion={usage['completion_tokens']}, "
+                f"total={usage['total_tokens']}"
+            )
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"\n[red]Inference error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        await provider.aclose()
 
 
 def main() -> None:
