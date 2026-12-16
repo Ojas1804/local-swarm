@@ -16,3 +16,8 @@ model:
 scheduler:
   max_concurrent_requests_per_model: 1
   request_timeout_seconds: 120
+
+persistence:
+  enabled: true
+  path: data/swarm.db
+  store_output_previews: true

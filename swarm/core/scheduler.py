@@ -33,6 +33,8 @@ class TaskScheduler:
         graph: Optional[TaskGraph] = None,
         validator: Optional[TaskValidator] = None,
         validate_results: bool = True,
+        store=None,
+        request_id: Optional[str] = None,
     ) -> None:
         self.executor = executor
         self.max_concurrent_requests_per_model = max_concurrent_requests_per_model
@@ -42,6 +44,10 @@ class TaskScheduler:
         self.validate_results = validate_results
         self._attempts: dict[str, int] = {}
         self._validation_history: dict[str, list[dict]] = {}
+        # Milestone 10: optional SQLite persistence (history only;
+        # active state remains in memory).
+        self.store = store
+        self.request_id = request_id
 
         # A shared graph lets tests/plan consumers hold references to the
         # same Task objects the scheduler mutates.
@@ -146,6 +152,7 @@ class TaskScheduler:
         """Transition a task to RUNNING and launch its execution coroutine."""
         task.status = TaskStatus.RUNNING
         task.started_at = datetime.now(UTC)
+        self._persist_task(task)
         fut = asyncio.create_task(self._execute_task(task), name=f"swarm-task-{task.id}")
         self._exec_tasks[task.id] = fut
         fut.add_done_callback(lambda f, tid=task.id: self._exec_tasks.pop(tid, None))
@@ -157,6 +164,19 @@ class TaskScheduler:
     def validation_history(self, task_id: str) -> list[dict]:
         """Validation outcomes recorded for a task (audit trail)."""
         return list(self._validation_history.get(task_id, []))
+
+    def _persist_task(self, task: Task) -> None:
+        """Write-through task state to the store when configured."""
+        if self.store is None:
+            return
+        try:
+            self.store.upsert_task(
+                task,
+                request_id=self.request_id,
+                attempts=self._attempts.get(task.id, 0),
+            )
+        except Exception:  # noqa: BLE001 - persistence must never break runs
+            pass
 
     def _record_validation(self, task: Task, outcome, attempt: int) -> None:
         entry = {
@@ -181,6 +201,7 @@ class TaskScheduler:
         if attempt > max_retries_for(task) or not is_retryable_error(error):
             task.status = TaskStatus.FAILED
             task.error = error
+            self._persist_task(task)
             return False
         task.status = TaskStatus.PENDING
         task.error = None
@@ -231,6 +252,7 @@ class TaskScheduler:
         task.status = TaskStatus.COMPLETED
         task.completed_at = datetime.now(UTC)
         task.result = result
+        self._persist_task(task)
 
     def _task_timeout(self, task: Task) -> float:
         """Determine the timeout for a task from its budget or default."""

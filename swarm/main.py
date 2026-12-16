@@ -30,6 +30,7 @@ from swarm.core.aggregator import ResultAggregator
 from swarm.core.executor import TaskExecutor
 from swarm.core.scheduler import TaskScheduler
 from swarm.inference.client import ModelProvider
+from swarm.memory.store import SwarmStore
 from swarm.tools.registry import build_default_registry
 from swarm.inference.manager import ModelDownloadRefused
 from swarm.inference.types import Message
@@ -41,6 +42,34 @@ app = typer.Typer(
 )
 
 console = Console()
+
+
+def _open_store(swarm_config: SwarmConfig):
+    """Open the persistence store when enabled; mark stale work interrupted."""
+    from swarm.memory.store import SwarmStore as _Store
+
+    if not swarm_config.persistence.enabled:
+        return None
+    store = _Store(swarm_config.persistence.path).connect()
+    store.mark_interrupted()
+    return store
+
+
+def _flush_tool_calls(store, tool_registry, request_id: str, since: int = 0) -> int:
+    """Persist new tool-call audit entries; returns the new log length."""
+    if store is None or tool_registry is None:
+        return since
+    for entry in tool_registry.logs[since:]:
+        store.record_tool_call(
+            tool_name=entry.tool_name,
+            status=entry.status.value,
+            agent_id=entry.agent_id,
+            task_id=entry.task_id,
+            request_id=request_id,
+            error=entry.error,
+            inputs=entry.inputs,
+        )
+    return len(tool_registry.logs)
 
 
 def _load_app(config_path: Path) -> SwarmApp:
@@ -165,6 +194,13 @@ async def ask(
         timeout_seconds=float(swarm_config.scheduler.request_timeout_seconds),
     )
 
+    import time as _time
+    import uuid as _uuid
+
+    request_id = str(_uuid.uuid4())
+    started = _time.monotonic()
+    store = _open_store(swarm_config)
+
     try:
         healthy = await provider.health()
         if not healthy:
@@ -184,6 +220,11 @@ async def ask(
         router = Router(registry=registry)
 
         decision = router.route(prompt)
+        if store is not None:
+            store.start_request(
+                request_id, prompt,
+                category=decision.classification.category,
+            )
 
         if decision.needs_planning and decision.plan:
             plan = decision.plan
@@ -196,7 +237,14 @@ async def ask(
             )
             console.print(plan.summary())
             console.print()
-            await _run_planned_execution(decision.plan.graph, swarm_config, registry)
+            await _run_planned_execution(
+                decision.plan.graph, swarm_config, registry,
+                store=store, request_id=request_id, tool_registry=tool_registry,
+            )
+            _finish_request_safely(
+                store, request_id, "completed", started,
+                {"category": decision.classification.category},
+            )
             return
 
         if decision.is_routed and decision.task:
@@ -205,7 +253,14 @@ async def ask(
                 f"(category: {decision.classification.category}, "
                 f"confidence: {decision.classification.confidence}).[/blue]"
             )
-            await _run_single_task(decision.task, swarm_config, registry)
+            await _run_single_task(
+                decision.task, swarm_config, registry,
+                store=store, request_id=request_id, tool_registry=tool_registry,
+            )
+            _finish_request_safely(
+                store, request_id, "completed", started,
+                {"category": decision.classification.category},
+            )
             return
 
         if not decision.is_routed:
@@ -240,10 +295,34 @@ async def ask(
         raise typer.Exit(code=1) from exc
     finally:
         await provider.aclose()
+        if store is not None:
+            store.close()
+
+
+def _finish_request_safely(store, request_id, status, started, metadata=None):
+    """Best-effort request finalization (never breaks the CLI flow)."""
+    if store is None:
+        return
+    import time as _time
+
+    try:
+        store.finish_request(
+            request_id,
+            status,
+            duration_seconds=_time.monotonic() - started,
+            metadata=metadata or {},
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _make_scheduler(
-    graph, swarm_config: SwarmConfig, registry: AgentRegistry
+    graph,
+    swarm_config: SwarmConfig,
+    registry: AgentRegistry,
+    *,
+    store=None,
+    request_id=None,
 ) -> TaskScheduler:
     """Build a scheduler for the given graph with config-derived limits."""
     # Tools are already attached to the agents; the executor mirrors
@@ -265,18 +344,26 @@ def _make_scheduler(
         ),
         default_timeout_seconds=float(swarm_config.scheduler.request_timeout_seconds),
         graph=graph,
+        store=store,
+        request_id=request_id,
     )
     return scheduler
 
 
-async def _run_single_task(task, swarm_config: SwarmConfig, registry: AgentRegistry) -> None:
+async def _run_single_task(
+    task, swarm_config: SwarmConfig, registry: AgentRegistry,
+    *, store=None, request_id=None, tool_registry=None,
+) -> None:
     """Execute one routed task (scheduler owns bounded retries, M9)."""
     from swarm.core.task_graph import TaskGraph
 
     graph = TaskGraph()
     graph.add_task(task)
-    scheduler = _make_scheduler(graph, swarm_config, registry)
+    scheduler = _make_scheduler(
+        graph, swarm_config, registry, store=store, request_id=request_id
+    )
     await scheduler.run()
+    _flush_tool_calls(store, tool_registry, request_id or "")
 
     console.print("[green]Response:[/green]")
     if task.status == TaskStatus.COMPLETED and task.result:
@@ -290,7 +377,10 @@ async def _run_single_task(task, swarm_config: SwarmConfig, registry: AgentRegis
         raise typer.Exit(code=1)
 
 
-async def _run_planned_execution(graph, swarm_config: SwarmConfig, registry: AgentRegistry) -> None:
+async def _run_planned_execution(
+    graph, swarm_config: SwarmConfig, registry: AgentRegistry,
+    *, store=None, request_id=None, tool_registry=None,
+) -> None:
     """Execute every task in a plan graph, retrying transient failures once
     per each task's TaskBudget, then aggregate results (Milestone 7).
 
@@ -300,8 +390,11 @@ async def _run_planned_execution(graph, swarm_config: SwarmConfig, registry: Age
     still returning whatever completed.
     """
     # Bounded retries + validation happen inside the scheduler (M9).
-    scheduler = _make_scheduler(graph, swarm_config, registry)
+    scheduler = _make_scheduler(
+        graph, swarm_config, registry, store=store, request_id=request_id
+    )
     await scheduler.run()
+    _flush_tool_calls(store, tool_registry, request_id or "")
 
     # Aggregate: results indexed by task id with provenance (Milestone 7).
     tasks = list(scheduler.tasks.values())
@@ -313,6 +406,50 @@ async def _run_planned_execution(graph, swarm_config: SwarmConfig, registry: Age
 
     if not aggregated.findings and not aggregated.verified_summaries:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def history(
+    limit: int = typer.Option(20, "--limit", "-n", help="Max requests to show."),
+    config: str = typer.Option(
+        "configs/swarm.yaml",
+        "--config",
+        "-c",
+        help="Path to the swarm YAML configuration file.",
+    ),
+) -> None:
+    """Show persisted request/task execution history (Milestone 10)."""
+    config_path = Path(config)
+    try:
+        swarm_config = load_config(config_path)
+    except ConfigError as exc:
+        console.print(f"[red]Configuration error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    store = _open_store(swarm_config)
+    if store is None:
+        console.print("[yellow]Persistence is disabled in configuration.[/yellow]")
+        return
+
+    try:
+        requests = store.list_requests(limit=limit)
+        if not requests:
+            console.print("No persisted requests yet.")
+            return
+        console.print("Request history:")
+        for req in requests:
+            console.print(
+                f"  {req['created_at']} [{req['status']}] "
+                f"{req['category'] or '?'}: {req['prompt_preview'][:80]}"
+                f" (id={req['id'][:8]}…)"
+            )
+            for task in store.list_tasks(request_id=req["id"], limit=50):
+                console.print(
+                    f"    - [{task['status']}] {task['description'][:70]}"
+                    f" (agent={task['agent_id'] or '-'}, attempts={task['attempts']})"
+                )
+    finally:
+        store.close()
 
 
 def main() -> None:

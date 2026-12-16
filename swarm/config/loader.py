@@ -43,11 +43,20 @@ class SchedulerConfig(BaseModel):
     request_timeout_seconds: int = Field(default=120, ge=1, description="Request timeout in seconds")
 
 
+class PersistenceConfig(BaseModel):
+    enabled: bool = Field(default=True, description="Persist execution history to SQLite")
+    path: str = Field(default="data/swarm.db", description="SQLite database path")
+    store_output_previews: bool = Field(
+        default=True, description="Store bounded output previews (never full blobs)"
+    )
+
+
 class SwarmConfig(BaseModel):
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
     model: ModelConfig
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    persistence: PersistenceConfig = Field(default_factory=PersistenceConfig)
 
 
 class ConfigError(Exception):
