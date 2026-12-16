@@ -616,14 +616,14 @@ Make agent handoffs predictable and produce a coherent final answer.
 
 ### Tasks
 
--   [ ] Define structured result schemas.
--   [ ] Validate outputs at agent boundaries.
--   [ ] Preserve task IDs and provenance.
--   [ ] Aggregate completed task results.
--   [ ] Remove duplicate findings where appropriate.
--   [ ] Preserve useful evidence and tool references.
--   [ ] Detect missing or contradictory outputs.
--   [ ] Return a useful partial result when some independent tasks fail.
+-   [x] Define structured result schemas.
+-   [x] Validate outputs at agent boundaries.
+-   [x] Preserve task IDs and provenance.
+-   [x] Aggregate completed task results.
+-   [x] Remove duplicate findings where appropriate.
+-   [x] Preserve useful evidence and tool references.
+-   [x] Detect missing or contradictory outputs.
+-   [x] Return a useful partial result when some independent tasks fail.
 
 Prefer structured JSON outputs for machine-to-machine handoffs. Use
 free-form text for user-facing responses when appropriate.

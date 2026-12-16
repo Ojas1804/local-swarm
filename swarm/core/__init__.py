@@ -4,6 +4,14 @@ Contains the router, classifier, planner, task decomposer, task graph,
 scheduler, executor, and related types.
 """
 
+from swarm.core.aggregator import (
+    AggregatedFinding,
+    AggregatedResult,
+    Contradiction,
+    ResultAggregator,
+    TaskOutcome,
+    TaskOutcomeKind,
+)
 from swarm.core.classifier import ClassificationResult, Classifier
 from swarm.core.executor import TaskExecutionError, TaskExecutor
 from swarm.core.planner import Plan, Planner, TaskBudget
@@ -13,10 +21,14 @@ from swarm.core.task_decomposer import TaskDecomposer
 from swarm.core.task_graph import TaskGraph
 
 __all__ = [
+    "AggregatedFinding",
+    "AggregatedResult",
     "ClassificationResult",
     "Classifier",
+    "Contradiction",
     "Plan",
     "Planner",
+    "ResultAggregator",
     "RoutingDecision",
     "Router",
     "TaskBudget",
@@ -24,5 +36,7 @@ __all__ = [
     "TaskExecutionError",
     "TaskExecutor",
     "TaskGraph",
+    "TaskOutcome",
+    "TaskOutcomeKind",
     "TaskScheduler",
 ]

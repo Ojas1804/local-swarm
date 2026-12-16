@@ -15,6 +15,30 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from swarm.agents.result import (
+    Evidence,
+    Finding,
+    ResultParseError,
+    StructuredOutput,
+    normalize_claim,
+    parse_structured_output,
+    try_parse_structured_output,
+)
+
+__all__ = [
+    "Agent",
+    "AgentResult",
+    "Evidence",
+    "Finding",
+    "ResultParseError",
+    "StructuredOutput",
+    "Task",
+    "TaskStatus",
+    "normalize_claim",
+    "parse_structured_output",
+    "try_parse_structured_output",
+]
+
 
 class TaskStatus(str, Enum):
     """Lifecycle status of a task."""
@@ -77,6 +101,8 @@ class AgentResult(BaseModel):
         agent_id: ID of the agent that produced the result.
         status: Whether execution succeeded or failed.
         output: The agent's output (text or structured data).
+        structured_output: Validated structured form of the output, if
+            the output could be parsed as one (see swarm.agents.result).
         metadata: Additional result metadata (token usage, timing, etc.).
         error: Error message, if execution failed.
         timestamp: When the result was produced.
@@ -86,6 +112,10 @@ class AgentResult(BaseModel):
     agent_id: str = Field(..., description="ID of the producing agent.")
     status: TaskStatus = Field(..., description="Execution outcome.")
     output: str = Field(default="", description="Agent output text.")
+    structured_output: Optional[StructuredOutput] = Field(
+        default=None,
+        description="Validated structured form of the output, if parseable.",
+    )
     metadata: dict[str, Any] = Field(
         default_factory=dict, description="Extra result metadata."
     )

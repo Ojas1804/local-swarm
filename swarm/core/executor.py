@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from swarm.agents.base import Agent, Task, TaskStatus
+from swarm.agents.base import (
+    Agent,
+    AgentResult,
+    Task,
+    TaskStatus,
+    parse_structured_output,
+    try_parse_structured_output,
+)
 from swarm.agents.context import AgentContext
+from swarm.agents.result import ResultParseError
 from swarm.agents.registry import AgentRegistry
 
 
@@ -78,5 +86,25 @@ class TaskExecutor:
             if result is not None and result.error:
                 raise TaskExecutionError(f"Agent {agent.id} failed: {result.error}")
             raise TaskExecutionError(f"Agent {agent.id} did not complete task {task.id}")
+
+        # Boundary validation: attach/validate structured output.
+        # - Tasks with context["expects_structured_output"]=True MUST
+        #   produce parseable structured output; malformed output fails.
+        # - Otherwise parse is best-effort: attach if parseable.
+        expects_structured = bool(
+            isinstance(task.context, dict)
+            and task.context.get("expects_structured_output")
+        )
+        if result.structured_output is None:
+            if expects_structured:
+                try:
+                    result.structured_output = parse_structured_output(result.output)
+                except ResultParseError as exc:
+                    raise TaskExecutionError(
+                        f"Agent {agent.id} returned malformed structured output "
+                        f"for task {task.id}: {exc}"
+                    ) from exc
+            else:
+                result.structured_output = try_parse_structured_output(result.output)
 
         return result

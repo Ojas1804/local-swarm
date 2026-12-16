@@ -116,7 +116,10 @@ class Planner:
                         timeout_seconds=self.default_timeout_seconds,
                         max_retries=self.default_max_retries,
                         deadline=deadline,
-                    )
+                    ),
+                    # Handoffs between tasks carry structured output so
+                    # aggregation can validate/dedupe (Milestone 7).
+                    "expects_structured_output": True,
                 }
             )
 

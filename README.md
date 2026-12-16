@@ -54,7 +54,7 @@ See `local_multi_agent_swarm_router_plan.md` for the full incremental implementa
 - Milestone 4: Agent foundation
 - Milestone 5: Deterministic router and basic planner
 - Milestone 6: Scheduler and DAG executor (complete)
-- Milestone 7: Structured outputs and result aggregation
+- Milestone 7: Structured outputs and result aggregation (complete)
 - Milestone 8: Tool system
 - Milestone 9: Validation and bounded retries
 - Milestone 10: Persistence and memory

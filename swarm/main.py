@@ -26,6 +26,7 @@ from swarm.agents.registry import AgentRegistry
 from swarm.app import SwarmApp
 from swarm.config.loader import ConfigError, load_config, SwarmConfig
 from swarm.core import Planner, Router
+from swarm.core.aggregator import ResultAggregator
 from swarm.core.executor import TaskExecutor
 from swarm.core.scheduler import TaskScheduler
 from swarm.inference.client import ModelProvider
@@ -281,6 +282,10 @@ async def _run_single_task(task, swarm_config: SwarmConfig, registry: AgentRegis
     console.print("[green]Response:[/green]")
     if task.status == TaskStatus.COMPLETED and task.result:
         console.print(task.result.output)
+        # Surface validated structured summary when available (Milestone 7).
+        structured = getattr(task.result, "structured_output", None)
+        if structured is not None and structured.summary:
+            console.print(f"\n[dim]Verified summary:[/dim] {structured.summary}")
     else:
         console.print(f"[red]Task failed:[/red] {task.error or 'unknown error'}")
         raise typer.Exit(code=1)
@@ -288,10 +293,12 @@ async def _run_single_task(task, swarm_config: SwarmConfig, registry: AgentRegis
 
 async def _run_planned_execution(graph, swarm_config: SwarmConfig, registry: AgentRegistry) -> None:
     """Execute every task in a plan graph, retrying transient failures once
-    per each task's TaskBudget, then aggregate outputs.
+    per each task's TaskBudget, then aggregate results (Milestone 7).
 
-    Aggregation here is deliberately simple (concatenate completed task
-    outputs in topological order); structured aggregation is Milestone 7.
+    Aggregation is deterministic: verified structured results are
+    collected, findings deduplicated with evidence/provenance preserved,
+    contradictions flagged, and failures/blocked tasks reported while
+    still returning whatever completed.
     """
     scheduler = _make_scheduler(graph, swarm_config, registry)
     await scheduler.run()
@@ -324,41 +331,15 @@ async def _run_planned_execution(graph, swarm_config: SwarmConfig, registry: Age
             )
         await scheduler.run()
 
-    # Topological order via repeated ready-task extraction on completed tasks.
-    ordered: list = []
-    done_ids: set[str] = set()
-    remaining = {
-        tid: t for tid, t in scheduler.tasks.items() if t.status == TaskStatus.COMPLETED
-    }
-    while remaining:
-        progress = False
-        for tid, t in list(remaining.items()):
-            if all(dep in done_ids for dep in t.dependencies):
-                ordered.append(t)
-                done_ids.add(tid)
-                del remaining[tid]
-                progress = True
-        if not progress:
-            break
+    # Aggregate: results indexed by task id with provenance (Milestone 7).
+    tasks = list(scheduler.tasks.values())
+    results = {t.id: t.result for t in tasks}
+    aggregated = ResultAggregator().aggregate(tasks, results)
 
     console.print("[green]Response:[/green]")
-    for t in ordered:
-        console.print(f"\n[bold]{t.description}[/bold] (agent: {t.agent_id or '?'})")
-        if t.result:
-            console.print(t.result.output)
+    console.print(aggregated.render())
 
-    failed = [t for t in scheduler.tasks.values() if t.status == TaskStatus.FAILED]
-    blocked = [t for t in scheduler.tasks.values() if t.status == TaskStatus.BLOCKED]
-    if failed:
-        console.print("\n[red]Failed tasks:[/red]")
-        for t in failed:
-            console.print(f"  - {t.description}: {t.error or 'unknown error'}")
-    if blocked:
-        console.print("[yellow]Blocked tasks:[/yellow]")
-        for t in blocked:
-            console.print(f"  - {t.description}: {t.error or 'blocked'}")
-
-    if not ordered:
+    if not aggregated.findings and not aggregated.verified_summaries:
         raise typer.Exit(code=1)
 
 
