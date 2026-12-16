@@ -1,6 +1,9 @@
 """Command-line interface for the local multi-agent swarm router.
 
 Provides `swarm start`, `swarm status`, and `swarm ask` commands.
+
+Integrates the deterministic Router and Planner from swarm.core for
+routing straightforward requests and decomposing multi-step ones.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from rich.console import Console
 
 from swarm.app import SwarmApp
 from swarm.config.loader import ConfigError, load_config
+from swarm.core import Planner, Router
 from swarm.inference.client import ModelProvider
 from swarm.inference.manager import ModelDownloadRefused
 from swarm.inference.types import Message
@@ -141,6 +145,37 @@ async def ask(
     except ConfigError as exc:
         console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
+    # Route through the deterministic classifier/planner
+    from swarm.agents.registry import AgentRegistry
+
+    registry = AgentRegistry()
+    router = Router(registry=registry)
+
+    decision = router.route(prompt)
+
+    if decision.needs_planning and decision.plan:
+        plan = decision.plan
+        console.print(
+            f"[blue]Multi-step request detected ({plan.classification.category}).[/blue]"
+        )
+        console.print(
+            f"[dim]Decomposed into {plan.total_tasks} tasks across "
+            f"{len(plan.independent_branches)} independent branches:[/dim]"
+        )
+        console.print(plan.summary())
+        console.print()
+    elif decision.is_routed and decision.agent:
+        console.print(
+            f"[blue]Routed to agent '{decision.agent.id}' "
+            f"(category: {decision.classification.category}, "
+            f"confidence: {decision.classification.confidence}).[/blue]"
+        )
+    elif not decision.is_routed:
+        console.print(
+            f"[yellow]'{decision.classification.category}' "
+            f"(confidence {decision.classification.confidence}): "
+            f"{decision.reasoning}[/yellow]"
+        )
 
     provider = ModelProvider(
         host=swarm_config.inference.host,
