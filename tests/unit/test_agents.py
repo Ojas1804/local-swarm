@@ -114,8 +114,8 @@ def test_researcher_agent():
     assert agent.name == "Researcher"
     assert "research" in agent.capabilities
     assert "information_gathering" in agent.capabilities
-    assert "read" in agent.permissions
-    assert "search" in agent.permissions
+    assert "read_files" in agent.permissions
+    assert "web_search" in agent.permissions
     assert agent.system_prompt
 
 
@@ -126,7 +126,7 @@ def test_reasoner_agent():
     assert agent.id == "reasoner"
     assert "analysis" in agent.capabilities
     assert "reasoning" in agent.capabilities
-    assert "read" in agent.permissions
+    assert agent.permissions == set()
 
 
 def test_coder_agent():
@@ -136,8 +136,8 @@ def test_coder_agent():
     assert agent.id == "coder"
     assert "coding" in agent.capabilities
     assert "code_generation" in agent.capabilities
-    assert "write" in agent.permissions
-    assert "execute_tests" in agent.permissions
+    assert "write_files" in agent.permissions
+    assert "run_tests" in agent.permissions
 
 
 def test_validator_agent():
@@ -147,7 +147,8 @@ def test_validator_agent():
     assert agent.id == "validator"
     assert "validation" in agent.capabilities
     assert "testing" in agent.capabilities
-    assert "execute_tests" in agent.permissions
+    assert "run_tests" in agent.permissions
+    assert "read_files" in agent.permissions
 
 
 # ------------------------------------------------------------------

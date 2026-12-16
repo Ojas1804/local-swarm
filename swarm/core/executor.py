@@ -22,10 +22,26 @@ class TaskExecutionError(Exception):
 
 
 class TaskExecutor:
-    """Selects an agent for a task based on required capabilities and executes it."""
+    """Selects an agent for a task based on required capabilities and executes it.
 
-    def __init__(self, registry: AgentRegistry) -> None:
+    When a ``ToolRegistry`` is attached, it is passed to agents via the
+    execution context so their bounded tool-call loop can use it
+    (Milestone 8). ``workspace`` confines file/shell tools, and
+    ``tools_approved`` approves destructive operations (defaults False).
+    """
+
+    def __init__(
+        self,
+        registry: AgentRegistry,
+        *,
+        tool_registry=None,
+        workspace=None,
+        tools_approved: bool = False,
+    ) -> None:
         self.registry = registry
+        self.tool_registry = tool_registry
+        self.workspace = workspace
+        self.tools_approved = tools_approved
 
     def select_agent(self, required_capabilities: set[str]) -> Optional[Agent]:
         """Select the best agent for the required capabilities.
@@ -80,7 +96,21 @@ class TaskExecutor:
             metadata=context or {},
         )
 
-        result = await agent.execute(task, context)
+        # Record which agent owns this task (provenance for aggregation
+        # and persistence, Milestones 7/10).
+        task.agent_id = agent.id
+
+        # Runtime-provided tool context (Milestone 8): agents may only
+        # reach tools through this registry; per-call context values
+        # supplied by the caller take precedence.
+        exec_context = dict(context or {})
+        if self.tool_registry is not None:
+            exec_context.setdefault("tool_registry", self.tool_registry)
+        if self.workspace is not None:
+            exec_context.setdefault("workspace", self.workspace)
+        exec_context.setdefault("tools_approved", self.tools_approved)
+
+        result = await agent.execute(task, exec_context)
 
         if result is None or result.status != TaskStatus.COMPLETED:
             if result is not None and result.error:

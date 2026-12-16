@@ -14,7 +14,9 @@ class Researcher(InferenceAgent):
     Primary capability: gather and organize information using available tools.
     """
 
-    def __init__(self, model_provider: ModelProvider) -> None:
+    def __init__(
+        self, model_provider: ModelProvider, *, tool_registry=None
+    ) -> None:
         super().__init__(
             id="researcher",
             name="Researcher",
@@ -26,6 +28,7 @@ class Researcher(InferenceAgent):
                 "Always cite your sources and distinguish between verified "
                 "facts and unverified claims."
             ),
-            permissions={"read", "search"},
+            permissions={"read_files", "web_search"},
             model_provider=model_provider,
+            tool_registry=tool_registry,
         )

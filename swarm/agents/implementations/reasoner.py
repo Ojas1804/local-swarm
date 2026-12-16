@@ -14,7 +14,9 @@ class Reasoner(InferenceAgent):
     Primary capability: analyze, compare, and draw conclusions.
     """
 
-    def __init__(self, model_provider: ModelProvider) -> None:
+    def __init__(
+        self, model_provider: ModelProvider, *, tool_registry=None
+    ) -> None:
         super().__init__(
             id="reasoner",
             name="Reasoner",
@@ -26,6 +28,7 @@ class Reasoner(InferenceAgent):
                 "and implications. Always structure your reasoning clearly "
                 "and state your assumptions."
             ),
-            permissions={"read"},
+            permissions=set(),
             model_provider=model_provider,
+            tool_registry=tool_registry,
         )

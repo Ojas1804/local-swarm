@@ -14,7 +14,9 @@ class Validator(InferenceAgent):
     Primary capability: check outputs, run tests, and identify errors.
     """
 
-    def __init__(self, model_provider: ModelProvider) -> None:
+    def __init__(
+        self, model_provider: ModelProvider, *, tool_registry=None
+    ) -> None:
         super().__init__(
             id="validator",
             name="Validator",
@@ -26,6 +28,7 @@ class Validator(InferenceAgent):
                 "catching mistakes others might miss. Always report both "
                 "what passed and what failed, with specific evidence."
             ),
-            permissions={"read", "execute_tests"},
+            permissions={"read_files", "run_tests"},
             model_provider=model_provider,
+            tool_registry=tool_registry,
         )

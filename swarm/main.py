@@ -30,6 +30,7 @@ from swarm.core.aggregator import ResultAggregator
 from swarm.core.executor import TaskExecutor
 from swarm.core.scheduler import TaskScheduler
 from swarm.inference.client import ModelProvider
+from swarm.tools.registry import build_default_registry
 from swarm.inference.manager import ModelDownloadRefused
 from swarm.inference.types import Message
 
@@ -174,9 +175,12 @@ async def ask(
             raise typer.Exit(code=1)
 
         # One shared provider; four logical agents with independent prompts.
+        # Agents get the default tool registry confined to the CWD; the
+        # executor additionally passes it via execution context (M8).
+        tool_registry = build_default_registry(workspace_root=str(Path.cwd()))
         registry = AgentRegistry()
         for agent_cls in (Researcher, Reasoner, Coder, Validator):
-            registry.register(agent_cls(provider))
+            registry.register(agent_cls(provider, tool_registry=tool_registry))
         router = Router(registry=registry)
 
         decision = router.route(prompt)
@@ -242,7 +246,18 @@ def _make_scheduler(
     graph, swarm_config: SwarmConfig, registry: AgentRegistry
 ) -> TaskScheduler:
     """Build a scheduler for the given graph with config-derived limits."""
-    executor = TaskExecutor(registry)
+    # Tools are already attached to the agents; the executor mirrors
+    # the registry/workspace into the execution context explicitly.
+    tool_registry = None
+    for agent in registry.list_agents():
+        tool_registry = getattr(agent, "tool_registry", None)
+        if tool_registry is not None:
+            break
+    executor = TaskExecutor(
+        registry,
+        tool_registry=tool_registry,
+        workspace=str(Path.cwd()),
+    )
     scheduler = TaskScheduler(
         executor,
         max_concurrent_requests_per_model=(

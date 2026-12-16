@@ -14,7 +14,9 @@ class Coder(InferenceAgent):
     Primary capability: generate and modify code using permitted tools.
     """
 
-    def __init__(self, model_provider: ModelProvider) -> None:
+    def __init__(
+        self, model_provider: ModelProvider, *, tool_registry=None
+    ) -> None:
         super().__init__(
             id="coder",
             name="Coder",
@@ -25,6 +27,7 @@ class Coder(InferenceAgent):
                 "and correct code. Always consider edge cases, error handling, "
                 "and maintainability. Never suggest destructive operations."
             ),
-            permissions={"read", "write", "execute_tests"},
+            permissions={"read_files", "write_files", "run_tests", "run_shell"},
             model_provider=model_provider,
+            tool_registry=tool_registry,
         )
