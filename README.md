@@ -15,8 +15,9 @@ local-swarm/
 │   ├── core/            # router, classifier, planner, scheduler, executor, task_graph
 │   ├── agents/          # base, registry, context, result, implementations/
 │   ├── inference/       # manager, process, client, health
-│   ├── tools/           # base, registry
-│   ├── memory/          # store
+│   ├── tools/           # base, registry, implementations
+│   ├── memory/          # store (SQLite history, M10)
+│   ├── observability/   # metrics registry + structured JSON logging (M11)
 │   └── config/          # loader
 ├── prompts/             # agent system prompts
 ├── configs/             # swarm.yaml
@@ -55,7 +56,23 @@ See `local_multi_agent_swarm_router_plan.md` for the full incremental implementa
 - Milestone 5: Deterministic router and basic planner
 - Milestone 6: Scheduler and DAG executor (complete)
 - Milestone 7: Structured outputs and result aggregation (complete)
-- Milestone 8: Tool system
-- Milestone 9: Validation and bounded retries
-- Milestone 10: Persistence and memory
-- Milestone 11: Observability and performance optimization
+- Milestone 8: Tool system (complete)
+- Milestone 9: Validation and bounded retries (complete)
+- Milestone 10: Persistence and memory (complete)
+- Milestone 11: Observability and performance optimization (complete)
+
+## Commands
+
+```bash
+swarm start     # start the managed MLX-LM inference server
+swarm status    # show runtime/inference status
+swarm ask "..." # route/plan a request and execute it through the agents
+swarm history   # show persisted request/task history (SQLite, M10)
+swarm metrics   # show collected metrics: latencies, tokens, retries (M11)
+```
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -q   # 187 unit tests (mocked inference; no model needed)
+```

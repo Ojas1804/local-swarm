@@ -658,14 +658,14 @@ Potential initial tools:
 
 ### Tasks
 
--   [ ] Define a common Tool interface.
--   [ ] Implement a Tool Registry.
--   [ ] Declare tool permissions per agent.
--   [ ] Validate tool inputs.
--   [ ] Add execution timeouts.
--   [ ] Restrict filesystem access.
--   [ ] Require approval for destructive or high-impact operations.
--   [ ] Log tool calls and results.
+-   [x] Define a common Tool interface.
+-   [x] Implement a Tool Registry.
+-   [x] Declare tool permissions per agent.
+-   [x] Validate tool inputs.
+-   [x] Add execution timeouts.
+-   [x] Restrict filesystem access.
+-   [x] Require approval for destructive or high-impact operations.
+-   [x] Log tool calls and results.
 
 The model may request a tool call, but the runtime validates and
 executes it. Never allow model-generated text to become unrestricted
@@ -688,13 +688,13 @@ Improve reliability without creating endless agent loops.
 
 ### Tasks
 
--   [ ] Define validation policies by task type.
--   [ ] Validate structured output.
--   [ ] Run actual tests for coding tasks.
--   [ ] Compare outputs against task requirements.
--   [ ] Allow bounded retries.
--   [ ] Pass concise error details to the responsible agent.
--   [ ] Record why a task passed, failed, or was retried.
+-   [x] Define validation policies by task type.
+-   [x] Validate structured output.
+-   [x] Run actual tests for coding tasks.
+-   [x] Compare outputs against task requirements.
+-   [x] Allow bounded retries.
+-   [x] Pass concise error details to the responsible agent.
+-   [x] Record why a task passed, failed, or was retried.
 
 Start with one retry for ordinary recoverable failures. Do not retry
 deterministic errors such as missing dependencies indefinitely.
@@ -774,6 +774,21 @@ Potential optimizations, in order of evidence:
 Do not optimize by introducing complicated caching, batching, or model
 management before collecting baseline measurements.
 
+### Status (implemented)
+
+-   [x] Metrics registry (`swarm.observability`): counters, gauges,
+    histograms, summaries; JSON-file persistence across CLI processes.
+-   [x] Structured JSON logging via stdlib `logging` (configurable level,
+    optional log file).
+-   [x] Instrumentation: app startup, model load, classification and
+    planning latency, queue wait, TTFT, tokens/sec, token totals, request
+    duration, peak memory, model disk footprint, retry count, tool latency.
+-   [x] `swarm metrics` CLI; `observability:` config section.
+-   [x] Unit tests (`tests/unit/test_observability.py`).
+
+Deliberately not yet implemented (measure first):
+caching of deterministic results, batching, multiple model profiles.
+
 ------------------------------------------------------------------------
 
 # 16. Testing strategy
@@ -827,17 +842,17 @@ The first usable release does not need every planned feature.
 
 It is complete when all of the following work:
 
--   [ ] `swarm start` validates the environment.
--   [ ] It starts a managed MLX-LM server.
--   [ ] It waits for model readiness.
--   [ ] `swarm ask` sends a request and streams a response.
--   [ ] The application can stop the server it started.
--   [ ] The application does not kill an external server.
--   [ ] At least two logical agents can use the same model.
--   [ ] A request can be routed to an appropriate agent.
--   [ ] A multi-step task can be planned and executed.
--   [ ] Independent tasks respect the configured concurrency limit.
--   [ ] Failures and timeouts are reported clearly.
+-   [x] `swarm start` validates the environment.
+-   [x] It starts a managed MLX-LM server.
+-   [x] It waits for model readiness.
+-   [x] `swarm ask` sends a request and streams a response.
+-   [x] The application can stop the server it started.
+-   [x] The application does not kill an external server.
+-   [x] At least two logical agents can use the same model.
+-   [x] A request can be routed to an appropriate agent.
+-   [x] A multi-step task can be planned and executed.
+-   [x] Independent tasks respect the configured concurrency limit.
+-   [x] Failures and timeouts are reported clearly.
 
 ------------------------------------------------------------------------
 

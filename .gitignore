@@ -189,3 +189,5 @@ secrets/
 # SQLite
 *.db
 *.db-journal
+# Runtime data (local history + metrics; see M10/M11)
+data/
