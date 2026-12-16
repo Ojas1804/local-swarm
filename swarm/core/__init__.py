@@ -19,6 +19,12 @@ from swarm.core.router import RoutingDecision, Router
 from swarm.core.scheduler import TaskScheduler
 from swarm.core.task_decomposer import TaskDecomposer
 from swarm.core.task_graph import TaskGraph
+from swarm.core.validation import (
+    TaskValidator,
+    ValidationCheck,
+    ValidationResult,
+    is_retryable_error,
+)
 
 __all__ = [
     "AggregatedFinding",
@@ -39,4 +45,8 @@ __all__ = [
     "TaskOutcome",
     "TaskOutcomeKind",
     "TaskScheduler",
+    "TaskValidator",
+    "ValidationCheck",
+    "ValidationResult",
+    "is_retryable_error",
 ]

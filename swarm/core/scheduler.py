@@ -9,6 +9,7 @@ from typing import Optional
 from swarm.agents.base import Task, TaskStatus
 from swarm.core.planner import TaskBudget
 from swarm.core.task_graph import TaskGraph
+from swarm.core.validation import TaskValidator, is_retryable_error, max_retries_for
 
 
 class TaskScheduler:
@@ -30,10 +31,17 @@ class TaskScheduler:
         max_concurrent_requests_per_model: int = 1,
         default_timeout_seconds: float = 120.0,
         graph: Optional[TaskGraph] = None,
+        validator: Optional[TaskValidator] = None,
+        validate_results: bool = True,
     ) -> None:
         self.executor = executor
         self.max_concurrent_requests_per_model = max_concurrent_requests_per_model
         self.default_timeout_seconds = default_timeout_seconds
+        # Milestone 9: deterministic validation + bounded retries.
+        self.validator = validator or TaskValidator()
+        self.validate_results = validate_results
+        self._attempts: dict[str, int] = {}
+        self._validation_history: dict[str, list[dict]] = {}
 
         # A shared graph lets tests/plan consumers hold references to the
         # same Task objects the scheduler mutates.
@@ -142,9 +150,53 @@ class TaskScheduler:
         self._exec_tasks[task.id] = fut
         fut.add_done_callback(lambda f, tid=task.id: self._exec_tasks.pop(tid, None))
 
+    def attempts_for(self, task_id: str) -> int:
+        """Number of execution attempts made for a task."""
+        return self._attempts.get(task_id, 0)
+
+    def validation_history(self, task_id: str) -> list[dict]:
+        """Validation outcomes recorded for a task (audit trail)."""
+        return list(self._validation_history.get(task_id, []))
+
+    def _record_validation(self, task: Task, outcome, attempt: int) -> None:
+        entry = {
+            "attempt": attempt,
+            "passed": outcome.passed,
+            "checks": [
+                {"name": c.name, "passed": c.passed, "detail": c.detail}
+                for c in outcome.checks
+            ],
+            "feedback": outcome.feedback,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        self._validation_history.setdefault(task.id, []).append(entry)
+        task.context["last_validation"] = entry
+
+    def _retry_or_fail(self, task: Task, error: str, *, attempt: int) -> bool:
+        """Reset a failed task for a bounded retry, if allowed.
+
+        Returns True when the task was reset to PENDING for another
+        attempt (concise error feedback is injected into its context).
+        """
+        if attempt > max_retries_for(task) or not is_retryable_error(error):
+            task.status = TaskStatus.FAILED
+            task.error = error
+            return False
+        task.status = TaskStatus.PENDING
+        task.error = None
+        task.started_at = None
+        task.completed_at = None
+        task.result = None
+        task.context["retry_feedback"] = (
+            f"Attempt {attempt} failed: {error}. Correct the problem and retry."
+        )
+        return True
+
     async def _execute_task(self, task: Task) -> None:
-        """Execute a single task with timeout and cancellation handling."""
+        """Execute a single task with timeout, validation, bounded retries."""
         timeout = self._task_timeout(task)
+        attempt = self._attempts.get(task.id, 0) + 1
+        self._attempts[task.id] = attempt
         try:
             async with self._model_semaphore:
                 result = await asyncio.wait_for(
@@ -152,18 +204,29 @@ class TaskScheduler:
                     timeout=timeout,
                 )
         except asyncio.TimeoutError:
-            task.status = TaskStatus.FAILED
-            task.error = f"Task timed out after {timeout}s"
+            error = f"Task timed out after {timeout}s"
+            if self._retry_or_fail(task, error, attempt=attempt):
+                return
             return
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            task.status = TaskStatus.FAILED
-            task.error = str(exc)
+            if self._retry_or_fail(task, str(exc), attempt=attempt):
+                return
             return
 
         if task.id in self._cancelled:
             return
+
+        # Milestone 9: deterministic validation of the produced result.
+        if self.validate_results:
+            outcome = await self.validator.validate(task, result)
+            self._record_validation(task, outcome, attempt)
+            if not outcome.passed:
+                if self._retry_or_fail(task, outcome.feedback, attempt=attempt):
+                    return
+                task.result = result  # keep failed output visible for aggregation
+                return
 
         task.status = TaskStatus.COMPLETED
         task.completed_at = datetime.now(UTC)

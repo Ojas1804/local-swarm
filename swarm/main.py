@@ -270,29 +270,13 @@ def _make_scheduler(
 
 
 async def _run_single_task(task, swarm_config: SwarmConfig, registry: AgentRegistry) -> None:
-    """Execute one routed task with bounded retries from its TaskBudget."""
+    """Execute one routed task (scheduler owns bounded retries, M9)."""
     from swarm.core.task_graph import TaskGraph
 
     graph = TaskGraph()
     graph.add_task(task)
     scheduler = _make_scheduler(graph, swarm_config, registry)
-
-    budget = task.context.get("budget")
-    max_attempts = 1 + (getattr(budget, "max_retries", 0) or 0)
-
-    for attempt in range(1, max_attempts + 1):
-        if attempt > 1:
-            task.status = TaskStatus.PENDING
-            task.error = None
-            task.started_at = None
-            task.completed_at = None
-            task.result = None
-            console.print(f"[yellow]Retrying task ({attempt}/{max_attempts})...[/yellow]")
-
-        await scheduler.run()
-
-        if task.status == TaskStatus.COMPLETED:
-            break
+    await scheduler.run()
 
     console.print("[green]Response:[/green]")
     if task.status == TaskStatus.COMPLETED and task.result:
@@ -315,36 +299,9 @@ async def _run_planned_execution(graph, swarm_config: SwarmConfig, registry: Age
     contradictions flagged, and failures/blocked tasks reported while
     still returning whatever completed.
     """
+    # Bounded retries + validation happen inside the scheduler (M9).
     scheduler = _make_scheduler(graph, swarm_config, registry)
     await scheduler.run()
-
-    # Bounded retry pass for FAILED tasks, honoring TaskBudget.max_retries.
-    for attempt in range(1, 3):  # at most 2 retry passes
-        failed = [
-            t
-            for t in scheduler.tasks.values()
-            if t.status == TaskStatus.FAILED
-        ]
-        if not failed:
-            break
-        retryable = [
-            t
-            for t in failed
-            if (getattr(t.context.get("budget"), "max_retries", 0) or 0) >= attempt
-        ]
-        if not retryable:
-            break
-        for t in retryable:
-            t.status = TaskStatus.PENDING
-            t.error = None
-            t.started_at = None
-            t.completed_at = None
-            t.result = None
-            console.print(
-                f"[yellow]Retrying failed task '{t.description}' "
-                f"(attempt {attempt + 1})...[/yellow]"
-            )
-        await scheduler.run()
 
     # Aggregate: results indexed by task id with provenance (Milestone 7).
     tasks = list(scheduler.tasks.values())
