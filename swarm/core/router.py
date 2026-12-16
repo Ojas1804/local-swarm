@@ -9,6 +9,8 @@ multi-step requests to the planner.
 
 from __future__ import annotations
 
+import logging
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -16,6 +18,9 @@ from swarm.agents.base import Agent, Task, TaskStatus
 from swarm.agents.registry import AgentRegistry
 from swarm.core.classifier import ClassificationResult, Classifier
 from swarm.core.planner import Plan, Planner
+from swarm.observability.metrics import MetricsRegistry, get_metrics
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -47,11 +52,14 @@ class Router:
         *,
         confidence_threshold: float = 0.4,
         planner: Optional[Planner] = None,
+        metrics: Optional[MetricsRegistry] = None,
     ) -> None:
         self.registry = registry
         self.classifier = Classifier()
         self.planner = planner or Planner()
         self.confidence_threshold = confidence_threshold
+        # Milestone 11: observability (defaults to process-wide registry).
+        self.metrics = metrics if metrics is not None else get_metrics()
 
     def route(self, request: str) -> RoutingDecision:
         """Route a user request to an appropriate agent or plan.
@@ -64,7 +72,21 @@ class Router:
             a Task (if routed to single agent), a Plan (if multi-step),
             and reasoning.
         """
+        # Milestone 11: classification latency + routing outcome counters.
+        started_at = time.perf_counter()
         classification = self.classifier.classify(request)
+        elapsed = time.perf_counter() - started_at
+        self.metrics.observe(
+            "classification_latency_seconds", elapsed,
+            {"category": classification.category})
+        self.metrics.inc("classifications_total",
+                         {"category": classification.category})
+        logger.info("request classified", extra={
+            "category": classification.category,
+            "confidence": classification.confidence,
+            "is_multi_step": classification.is_multi_step,
+            "duration_seconds": round(elapsed, 6),
+        })
 
         # If confidence is below threshold, fall back (LLM classification later)
         if classification.confidence < self.confidence_threshold:

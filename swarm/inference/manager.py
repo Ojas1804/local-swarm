@@ -8,14 +8,23 @@ never terminated.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 import httpx
 
 from swarm.config.loader import SwarmConfig
 from swarm.inference.health import MLXLMHealth
 from swarm.inference.process import MLXLMProcess, SubprocessError
+from swarm.observability.metrics import (
+    MetricsRegistry,
+    get_metrics,
+    model_disk_bytes,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class InferenceManagerError(Exception):
@@ -44,11 +53,14 @@ class InferenceManager:
         *,
         confirm_download: Callable[[str], bool] | None = None,
         on_log: Callable[[str], None] | None = None,
+        metrics: Optional[MetricsRegistry] = None,
     ) -> None:
         self.config = config
         self.inference = config.inference
         self.model = config.model
         self.runtime = config.runtime
+        # Milestone 11: observability (defaults to process-wide registry).
+        self.metrics = metrics if metrics is not None else get_metrics()
 
         self._process: MLXLMProcess | None = None
         self._health: MLXLMHealth | None = None
@@ -110,23 +122,42 @@ class InferenceManager:
         await self._check_endpoint()
 
         self._log("Spawning mlx_lm.server subprocess...")
-        await self._spawn_server()
+        # Milestone 11: model load time = spawn → ready-to-serve.
+        load_started = time.perf_counter()
+        try:
+            await self._spawn_server()
 
-        self._log(
-            f"Polling readiness (timeout {self.inference.startup_timeout_seconds}s)..."
-        )
-        ready = await self._wait_for_readiness()
-        if not ready:
-            logs = self._process.get_logs() if self._process else ([], [])
-            stderr = "\n".join(logs[1]) if logs[1] else "<no stderr>"
-            raise InferenceManagerError(
-                f"MLX-LM server did not become ready within "
-                f"{self.inference.startup_timeout_seconds}s. "
-                f"Last stderr: {stderr[-500:]}"
+            self._log(
+                f"Polling readiness (timeout {self.inference.startup_timeout_seconds}s)..."
             )
+            ready = await self._wait_for_readiness()
+            if not ready:
+                logs = self._process.get_logs() if self._process else ([], [])
+                stderr = "\n".join(logs[1]) if logs[1] else "<no stderr>"
+                raise InferenceManagerError(
+                    f"MLX-LM server did not become ready within "
+                    f"{self.inference.startup_timeout_seconds}s. "
+                    f"Last stderr: {stderr[-500:]}"
+                )
 
-        self._log("Verifying expected model is available...")
-        await self._verify_model()
+            self._log("Verifying expected model is available...")
+            await self._verify_model()
+        except Exception:
+            self.metrics.inc("model_load_failures_total",
+                             {"model": self.model.id})
+            raise
+        load_seconds = time.perf_counter() - load_started
+        self.metrics.observe("model_load_seconds", load_seconds,
+                             {"model": self.model.id})
+        self.metrics.set_gauge(
+            "model_disk_bytes_gauge",
+            float(model_disk_bytes(self.model.id)),
+            {"model": self.model.id},
+        )
+        logger.info("model loaded", extra={
+            "model": self.model.id,
+            "load_seconds": round(load_seconds, 3),
+        })
 
         self._ready = True
         self._log("Inference server is ready.")

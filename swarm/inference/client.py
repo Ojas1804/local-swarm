@@ -8,6 +8,8 @@ and token usage recording.
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import AsyncIterator, Optional
 
 import httpx
@@ -20,6 +22,13 @@ from swarm.inference.types import (
     Message,
     StreamingChunk,
 )
+from swarm.observability.metrics import MetricsRegistry, get_metrics
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_metrics(metrics: Optional[MetricsRegistry]) -> MetricsRegistry:
+    return metrics if metrics is not None else get_metrics()
 
 
 class ModelProvider:
@@ -40,6 +49,7 @@ class ModelProvider:
         *,
         timeout_seconds: float = 120.0,
         base_url: Optional[str] = None,
+        metrics: Optional[MetricsRegistry] = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -48,6 +58,8 @@ class ModelProvider:
         self.base_url = base_url or f"http://{host}:{port}"
         self._client: Optional[httpx.AsyncClient] = None
         self._last_usage: Optional[dict[str, int]] = None
+        # Milestone 11: observability (defaults to process-wide registry).
+        self.metrics = _resolve_metrics(metrics)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         """Lazily create the shared httpx client."""
@@ -93,6 +105,9 @@ class ModelProvider:
         Raises:
             InferenceError: On HTTP errors or malformed responses.
         """
+        # Milestone 11: time the full round trip (latency + tokens/sec).
+        started_at = time.perf_counter()
+        labels = {"model": self.model_id, "stream": "false"}
         client = await self._ensure_client()
         request = ChatCompletionRequest(
             model=self.model_id,
@@ -108,11 +123,20 @@ class ModelProvider:
                 headers={"Content-Type": "application/json"},
             )
         except httpx.TimeoutException as exc:
+            self.metrics.inc("inference_errors_total", labels)
+            self.metrics.observe("inference_latency_seconds",
+                                 time.perf_counter() - started_at, labels)
             raise InferenceError(f"Request timed out after {self.timeout_seconds}s") from exc
         except httpx.RequestError as exc:
+            self.metrics.inc("inference_errors_total", labels)
+            self.metrics.observe("inference_latency_seconds",
+                                 time.perf_counter() - started_at, labels)
             raise InferenceError(f"Request failed: {exc}") from exc
 
         if resp.status_code >= 400:
+            self.metrics.inc("inference_errors_total", labels)
+            self.metrics.observe("inference_latency_seconds",
+                                 time.perf_counter() - started_at, labels)
             raise InferenceError(
                 f"HTTP {resp.status_code}: {resp.text}",
                 status_code=resp.status_code,
@@ -140,6 +164,29 @@ class ModelProvider:
                 "completion_tokens": parsed.usage.completion_tokens,
                 "total_tokens": parsed.usage.total_tokens,
             }
+            # Predicted metrics: token totals + throughput (Milestone 11).
+            self.metrics.inc("inference_requests_total", labels)
+            self.metrics.add_summary("prompt_tokens_total", labels=labels,
+                                     total=parsed.usage.prompt_tokens)
+            self.metrics.add_summary("completion_tokens_total", labels=labels,
+                                     total=parsed.usage.completion_tokens)
+            self.metrics.add_summary("total_tokens", labels=labels,
+                                     total=parsed.usage.total_tokens)
+            # TTFT proxy for non-streaming: full latency is the first token.
+            duration = time.perf_counter() - started_at
+            self.metrics.observe("inference_latency_seconds", duration, labels)
+            self.metrics.observe("time_to_first_token_seconds", duration, labels)
+            if duration > 0:
+                self.metrics.observe(
+                    "tokens_per_second",
+                    parsed.usage.completion_tokens / duration, labels)
+            logger.info("inference generate complete", extra={
+                "model": self.model_id,
+                "duration_seconds": round(duration, 4),
+                "prompt_tokens": parsed.usage.prompt_tokens,
+                "completion_tokens": parsed.usage.completion_tokens,
+                "total_tokens": parsed.usage.total_tokens,
+            })
 
         return parsed.choices[0].message.content
 
@@ -162,6 +209,10 @@ class ModelProvider:
         Raises:
             InferenceError: On HTTP errors or malformed responses.
         """
+        # Milestone 11: TTFT = time until the first non-empty delta.
+        started_at = time.perf_counter()
+        labels = {"model": self.model_id, "stream": "true"}
+        first_token_at: Optional[float] = None
         client = await self._ensure_client()
         request = ChatCompletionRequest(
             model=self.model_id,
@@ -177,8 +228,10 @@ class ModelProvider:
                 headers={"Content-Type": "application/json"},
             )
         except httpx.TimeoutException as exc:
+            self.metrics.inc("inference_errors_total", labels)
             raise InferenceError(f"Request timed out after {self.timeout_seconds}s") from exc
         except httpx.RequestError as exc:
+            self.metrics.inc("inference_errors_total", labels)
             raise InferenceError(f"Request failed: {exc}") from exc
 
         if resp.status_code >= 400:
@@ -208,9 +261,19 @@ class ModelProvider:
                     delta = choice.get("delta", {})
                     content = delta.get("content")
                     if content:
+                        if first_token_at is None:
+                            first_token_at = time.perf_counter()
+                            self.metrics.observe(
+                                "time_to_first_token_seconds",
+                                first_token_at - started_at, labels)
+                            self.metrics.inc("inference_requests_total", labels)
                         yield content
         except httpx.RequestError as exc:
+            self.metrics.inc("inference_errors_total", labels)
             raise InferenceError(f"Streaming failed: {exc}") from exc
+        if first_token_at is not None:
+            self.metrics.observe("inference_latency_seconds",
+                                 time.perf_counter() - started_at, labels)
 
     async def health(self) -> bool:
         """Check whether the inference server is healthy.

@@ -21,3 +21,10 @@ persistence:
   enabled: true
   path: data/swarm.db
   store_output_previews: true
+
+observability:
+  enabled: true
+  metrics_path: data/metrics.json
+  log_level: INFO
+  json_logs: true
+  log_file: ""

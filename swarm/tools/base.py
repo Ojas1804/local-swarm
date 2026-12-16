@@ -9,11 +9,17 @@ to an allowlist of executables, and run with a timeout.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
+
+from swarm.observability.metrics import MetricsRegistry, get_metrics
+
+logger = logging.getLogger(__name__)
 
 
 class ToolCategory(str, Enum):
@@ -102,6 +108,16 @@ class Tool(BaseModel):
     timeout_seconds: float = Field(
         default=30.0, ge=0.1, description="Execution timeout in seconds."
     )
+    # Milestone 11: optional metrics sink. Not a data field — Pydantic
+    # ignores underscore-prefixed private attributes; resolve lazily.
+    _metrics: Optional[MetricsRegistry] = None
+
+    @property
+    def metrics(self) -> MetricsRegistry:
+        """Metrics registry for this tool (process-wide by default)."""
+        if self._metrics is None:
+            self._metrics = get_metrics()
+        return self._metrics
 
     async def execute(self, inputs: dict[str, Any], context: ToolContext) -> ToolResult:
         """Enforce permissions/approval/timeout, validate inputs, run tool.
@@ -110,8 +126,25 @@ class Tool(BaseModel):
         permission model so no tool can bypass it.
         """
         started = datetime.now(UTC)
+        timer_started = time.perf_counter()
 
         def result(status, output="", error=None, metadata=None):
+            # Milestone 11: per-tool latency + outcome counters. Recorded
+            # for every exit path (denied, error, timeout, success).
+            duration = time.perf_counter() - timer_started
+            labels = {"tool": self.name, "status": str(status.value)}
+            try:
+                self.metrics.observe("tool_latency_seconds", duration,
+                                     {"tool": self.name})
+                self.metrics.inc("tool_calls_total", labels)
+            except Exception:  # noqa: BLE001 - observability never breaks tools
+                pass
+            logger.info("tool call finished", extra={
+                "tool": self.name,
+                "agent_id": context.agent_id,
+                "status": status.value,
+                "duration_seconds": round(duration, 6),
+            })
             return ToolResult(
                 tool_name=self.name,
                 status=status,

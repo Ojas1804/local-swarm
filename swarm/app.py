@@ -6,11 +6,20 @@ of the runtime components including the MLX-LM inference server.
 
 from __future__ import annotations
 
+import logging
+import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from swarm.config.loader import SwarmConfig, load_config
 from swarm.inference.manager import InferenceManager, ModelDownloadRefused
+from swarm.observability.metrics import (
+    MetricsRegistry,
+    get_metrics,
+    peak_rss_bytes,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class SwarmApp:
@@ -24,6 +33,7 @@ class SwarmApp:
         config_path: str | Path | None = None,
         *,
         confirm_download: Callable[[str], bool] | None = None,
+        metrics: Optional[MetricsRegistry] = None,
     ) -> None:
         if config_path is None:
             self.config: SwarmConfig = load_config(
@@ -32,10 +42,15 @@ class SwarmApp:
         else:
             self.config = load_config(config_path)
         self._started: bool = False
+        # Milestone 11: observability (defaults to process-wide registry).
+        self.metrics: MetricsRegistry = (
+            metrics if metrics is not None else get_metrics()
+        )
         self.inference = InferenceManager(
             self.config,
             confirm_download=confirm_download,
             on_log=self._log,
+            metrics=self.metrics,
         )
         self._logs: list[str] = []
 
@@ -82,8 +97,21 @@ class SwarmApp:
         if self._started:
             return
         # Configuration is already loaded and validated in __init__.
+        # Milestone 11: application startup time + peak-memory gauge.
+        started_at = time.perf_counter()
         await self.inference.start()
         self._started = True
+        startup_seconds = time.perf_counter() - started_at
+        self.metrics.observe("app_startup_seconds", startup_seconds)
+        self.metrics.inc("app_starts_total")
+        self.metrics.set_gauge(
+            "peak_memory_bytes_gauge", float(peak_rss_bytes()))
+        logger.info("application started", extra={
+            "startup_seconds": round(startup_seconds, 3),
+            "peak_rss_bytes": peak_rss_bytes(),
+            "runtime_mode": self.config.runtime.mode,
+            "model": self.config.model.id,
+        })
 
     async def stop(self) -> None:
         """Stop the swarm application and its inference server."""

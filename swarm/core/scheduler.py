@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from datetime import UTC, datetime
 from typing import Optional
 
@@ -10,6 +12,9 @@ from swarm.agents.base import Task, TaskStatus
 from swarm.core.planner import TaskBudget
 from swarm.core.task_graph import TaskGraph
 from swarm.core.validation import TaskValidator, is_retryable_error, max_retries_for
+from swarm.observability.metrics import MetricsRegistry, get_metrics
+
+logger = logging.getLogger(__name__)
 
 
 class TaskScheduler:
@@ -35,6 +40,7 @@ class TaskScheduler:
         validate_results: bool = True,
         store=None,
         request_id: Optional[str] = None,
+        metrics: Optional[MetricsRegistry] = None,
     ) -> None:
         self.executor = executor
         self.max_concurrent_requests_per_model = max_concurrent_requests_per_model
@@ -48,6 +54,10 @@ class TaskScheduler:
         # active state remains in memory).
         self.store = store
         self.request_id = request_id
+        # Milestone 11: observability (defaults to process-wide registry).
+        self.metrics = metrics if metrics is not None else get_metrics()
+        self._queued_at: dict[str, float] = {}
+        self._run_started_at: Optional[float] = None
 
         # A shared graph lets tests/plan consumers hold references to the
         # same Task objects the scheduler mutates.
@@ -66,6 +76,8 @@ class TaskScheduler:
             raise ValueError(f"Task {task.id} already exists")
         self.tasks[task.id] = task
         self.graph.add_task(task)
+        # Queue-wait baseline (Milestone 11).
+        self._queued_at[task.id] = time.perf_counter()
         return task
 
     def get_task(self, task_id: str) -> Optional[Task]:
@@ -129,6 +141,8 @@ class TaskScheduler:
         if self._model_semaphore is None:
             self._model_semaphore = asyncio.Semaphore(self.max_concurrent_requests_per_model)
 
+        # Milestone 11: total request duration for this scheduler run.
+        self._run_started_at = time.perf_counter()
         self._propagate_blocked()
 
         while not self.all_tasks_terminal():
@@ -148,11 +162,26 @@ class TaskScheduler:
 
             await self._wait_for_any_completion()
 
+        if self._run_started_at is not None:
+            duration = time.perf_counter() - self._run_started_at
+            self.metrics.observe("scheduler_run_duration_seconds", duration)
+            logger.info("scheduler run finished", extra={
+                "request_id": self.request_id,
+                "duration_seconds": round(duration, 4),
+                "tasks": len(self.tasks),
+            })
+            self._run_started_at = None
+
     def _start_task(self, task: Task) -> None:
         """Transition a task to RUNNING and launch its execution coroutine."""
         task.status = TaskStatus.RUNNING
         task.started_at = datetime.now(UTC)
         self._persist_task(task)
+        # Queue wait = time from enqueue to actually starting (M11).
+        queued_at = self._queued_at.pop(task.id, None)
+        if queued_at is not None:
+            self.metrics.observe(
+                "task_queue_wait_seconds", time.perf_counter() - queued_at)
         fut = asyncio.create_task(self._execute_task(task), name=f"swarm-task-{task.id}")
         self._exec_tasks[task.id] = fut
         fut.add_done_callback(lambda f, tid=task.id: self._exec_tasks.pop(tid, None))
@@ -202,12 +231,21 @@ class TaskScheduler:
             task.status = TaskStatus.FAILED
             task.error = error
             self._persist_task(task)
+            self.metrics.inc("task_failures_total")
+            logger.warning("task failed (no retry)", extra={
+                "task_id": task.id,
+                "attempt": attempt,
+                "error": str(error)[:200],
+            })
             return False
         task.status = TaskStatus.PENDING
         task.error = None
         task.started_at = None
         task.completed_at = None
         task.result = None
+        # Retry count (Milestone 11) + re-queue timestamp for wait-time.
+        self.metrics.inc("task_retries_total")
+        self._queued_at[task.id] = time.perf_counter()
         task.context["retry_feedback"] = (
             f"Attempt {attempt} failed: {error}. Correct the problem and retry."
         )
@@ -218,12 +256,19 @@ class TaskScheduler:
         timeout = self._task_timeout(task)
         attempt = self._attempts.get(task.id, 0) + 1
         self._attempts[task.id] = attempt
+        # Per-attempt execution duration (Milestone 11).
+        attempt_started = time.perf_counter()
         try:
             async with self._model_semaphore:
                 result = await asyncio.wait_for(
                     self.executor.execute(task, task.context),
                     timeout=timeout,
                 )
+            self.metrics.observe(
+                "task_execution_seconds",
+                time.perf_counter() - attempt_started,
+                {"agent_id": task.agent_id or "unknown"},
+            )
         except asyncio.TimeoutError:
             error = f"Task timed out after {timeout}s"
             if self._retry_or_fail(task, error, attempt=attempt):
@@ -253,6 +298,13 @@ class TaskScheduler:
         task.completed_at = datetime.now(UTC)
         task.result = result
         self._persist_task(task)
+        self.metrics.inc("task_completions_total",
+                         {"agent_id": task.agent_id or "unknown"})
+        logger.info("task completed", extra={
+            "task_id": task.id,
+            "agent_id": task.agent_id,
+            "attempt": attempt,
+        })
 
     def _task_timeout(self, task: Task) -> float:
         """Determine the timeout for a task from its budget or default."""

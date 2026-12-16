@@ -8,6 +8,8 @@ and deadlines.
 
 from __future__ import annotations
 
+import logging
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Optional
@@ -16,6 +18,9 @@ from swarm.agents.base import Task, TaskStatus
 from swarm.core.classifier import ClassificationResult, Classifier
 from swarm.core.task_decomposer import TaskDecomposer
 from swarm.core.task_graph import TaskGraph
+from swarm.observability.metrics import MetricsRegistry, get_metrics
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -85,12 +90,15 @@ class Planner:
         default_max_tokens: int = 2048,
         default_timeout_seconds: float = 120.0,
         default_max_retries: int = 2,
+        metrics: Optional[MetricsRegistry] = None,
     ) -> None:
         self.classifier = Classifier()
         self.decomposer = TaskDecomposer()
         self.default_max_tokens = default_max_tokens
         self.default_timeout_seconds = default_timeout_seconds
         self.default_max_retries = default_max_retries
+        # Milestone 11: observability (defaults to process-wide registry).
+        self.metrics = metrics if metrics is not None else get_metrics()
 
     def plan(self, request: str) -> Plan:
         """Create a task plan for the given request.
@@ -101,6 +109,8 @@ class Planner:
         Returns:
             A Plan containing the task graph and metadata.
         """
+        # Milestone 11: planning latency + plan-size metrics.
+        started_at = time.perf_counter()
         classification = self.classifier.classify(request)
         graph = self.decomposer.decompose(request, classification)
 
@@ -124,6 +134,19 @@ class Planner:
             )
 
         independent_branches = graph.get_independent_branches()
+
+        elapsed = time.perf_counter() - started_at
+        labels = {"category": classification.category}
+        self.metrics.observe("planning_latency_seconds", elapsed, labels)
+        self.metrics.inc("plans_total", labels)
+        self.metrics.add_summary("plan_tasks_total", labels=labels,
+                                 total=len(graph.tasks))
+        logger.info("plan created", extra={
+            "category": classification.category,
+            "total_tasks": len(graph.tasks),
+            "independent_branches": len(independent_branches),
+            "duration_seconds": round(elapsed, 6),
+        })
 
         return Plan(
             request=request,

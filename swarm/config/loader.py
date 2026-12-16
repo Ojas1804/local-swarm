@@ -51,12 +51,41 @@ class PersistenceConfig(BaseModel):
     )
 
 
+class ObservabilityConfig(BaseModel):
+    """Milestone 11: metrics registry persistence + structured logging."""
+
+    enabled: bool = Field(default=True, description="Record metrics and structured logs")
+    metrics_path: str = Field(
+        default="data/metrics.json",
+        description="JSON file the metrics registry flushes to / loads from",
+    )
+    log_level: str = Field(default="INFO", description="Minimum log level")
+    json_logs: bool = Field(
+        default=True, description="Emit structured JSON log lines"
+    )
+    log_file: str = Field(
+        default="", description="Optional JSON-lines log file (empty = stderr only)"
+    )
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, v: str) -> str:
+        allowed = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        if v.upper() not in allowed:
+            raise ValueError(
+                "observability.log_level must be one of "
+                "DEBUG, INFO, WARNING, ERROR, CRITICAL"
+            )
+        return v.upper()
+
+
 class SwarmConfig(BaseModel):
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
     model: ModelConfig
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     persistence: PersistenceConfig = Field(default_factory=PersistenceConfig)
+    observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
 
 
 class ConfigError(Exception):

@@ -31,6 +31,14 @@ from swarm.core.executor import TaskExecutor
 from swarm.core.scheduler import TaskScheduler
 from swarm.inference.client import ModelProvider
 from swarm.memory.store import SwarmStore
+from swarm.observability.logging import configure_logging
+from swarm.observability.metrics import (
+    MetricsRegistry,
+    get_metrics,
+    load_metrics_file,
+    peak_rss_bytes,
+    set_metrics,
+)
 from swarm.tools.registry import build_default_registry
 from swarm.inference.manager import ModelDownloadRefused
 from swarm.inference.types import Message
@@ -42,6 +50,35 @@ app = typer.Typer(
 )
 
 console = Console()
+
+
+def _init_observability(swarm_config: SwarmConfig):
+    """Set up logging + metrics from config; returns the registry.
+
+    When disabled, a throwaway registry is installed so recorders stay
+    cheap no-ops and nothing is flushed to disk.
+    """
+    obs = swarm_config.observability
+    if not obs.enabled:
+        registry = MetricsRegistry()
+        set_metrics(registry)
+        return registry
+    configure_logging(
+        level=obs.log_level,
+        json_logs=obs.json_logs,
+        log_file=obs.log_file or None,
+    )
+    registry = MetricsRegistry()
+    set_metrics(registry)
+    registry.load_snapshot(load_metrics_file(obs.metrics_path))
+    return registry
+
+
+def _flush_metrics(registry, swarm_config: SwarmConfig) -> None:
+    """Persist registry totals to the configured metrics file."""
+    if registry is None or not swarm_config.observability.enabled:
+        return
+    registry.flush(swarm_config.observability.metrics_path)
 
 
 def _open_store(swarm_config: SwarmConfig):
@@ -75,7 +112,11 @@ def _flush_tool_calls(store, tool_registry, request_id: str, since: int = 0) -> 
 def _load_app(config_path: Path) -> SwarmApp:
     """Load and validate configuration, returning a SwarmApp instance."""
     try:
-        return SwarmApp(config_path, confirm_download=typer.confirm)
+        swarm_config = load_config(config_path)
+        registry = _init_observability(swarm_config)
+        return SwarmApp(
+            config_path, confirm_download=typer.confirm, metrics=registry
+        )
     except ConfigError as exc:
         console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -92,6 +133,7 @@ async def start(
 ) -> None:
     """Start the swarm application and launch the MLX-LM inference server."""
     config_path = Path(config)
+    start_metrics = get_metrics()
     app_instance = _load_app(config_path)
 
     loop = asyncio.get_running_loop()
@@ -134,6 +176,7 @@ async def start(
     # Graceful shutdown.
     console.print("[yellow]Stopping swarm...[/yellow]")
     await app_instance.stop()
+    _flush_metrics(start_metrics, app_instance.config)
     console.print("[green]Swarm stopped.[/green]")
 
 
@@ -187,11 +230,13 @@ async def ask(
         console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
+    metrics = _init_observability(swarm_config)
     provider = ModelProvider(
         host=swarm_config.inference.host,
         port=swarm_config.inference.port,
         model_id=swarm_config.model.id,
         timeout_seconds=float(swarm_config.scheduler.request_timeout_seconds),
+        metrics=metrics,
     )
 
     import time as _time
@@ -217,7 +262,7 @@ async def ask(
         registry = AgentRegistry()
         for agent_cls in (Researcher, Reasoner, Coder, Validator):
             registry.register(agent_cls(provider, tool_registry=tool_registry))
-        router = Router(registry=registry)
+        router = Router(registry=registry, metrics=metrics)
 
         decision = router.route(prompt)
         if store is not None:
@@ -240,6 +285,7 @@ async def ask(
             await _run_planned_execution(
                 decision.plan.graph, swarm_config, registry,
                 store=store, request_id=request_id, tool_registry=tool_registry,
+                metrics=metrics,
             )
             _finish_request_safely(
                 store, request_id, "completed", started,
@@ -256,6 +302,7 @@ async def ask(
             await _run_single_task(
                 decision.task, swarm_config, registry,
                 store=store, request_id=request_id, tool_registry=tool_registry,
+                metrics=metrics,
             )
             _finish_request_safely(
                 store, request_id, "completed", started,
@@ -280,6 +327,12 @@ async def ask(
             console.print(delta, end="")
 
         console.print()  # newline after streaming
+        # Milestone 11: end-to-end request duration + memory gauge.
+        metrics.observe("request_duration_seconds",
+                        _time.monotonic() - started,
+                        {"category": decision.classification.category})
+        metrics.set_gauge("peak_memory_bytes_gauge",
+                          float(peak_rss_bytes()))
         if provider.last_usage:
             usage = provider.last_usage
             console.print(
@@ -295,6 +348,7 @@ async def ask(
         raise typer.Exit(code=1) from exc
     finally:
         await provider.aclose()
+        _flush_metrics(metrics, swarm_config)
         if store is not None:
             store.close()
 
@@ -323,6 +377,7 @@ def _make_scheduler(
     *,
     store=None,
     request_id=None,
+    metrics=None,
 ) -> TaskScheduler:
     """Build a scheduler for the given graph with config-derived limits."""
     # Tools are already attached to the agents; the executor mirrors
@@ -346,13 +401,14 @@ def _make_scheduler(
         graph=graph,
         store=store,
         request_id=request_id,
+        metrics=metrics,
     )
     return scheduler
 
 
 async def _run_single_task(
     task, swarm_config: SwarmConfig, registry: AgentRegistry,
-    *, store=None, request_id=None, tool_registry=None,
+    *, store=None, request_id=None, tool_registry=None, metrics=None,
 ) -> None:
     """Execute one routed task (scheduler owns bounded retries, M9)."""
     from swarm.core.task_graph import TaskGraph
@@ -360,7 +416,8 @@ async def _run_single_task(
     graph = TaskGraph()
     graph.add_task(task)
     scheduler = _make_scheduler(
-        graph, swarm_config, registry, store=store, request_id=request_id
+        graph, swarm_config, registry,
+        store=store, request_id=request_id, metrics=metrics,
     )
     await scheduler.run()
     _flush_tool_calls(store, tool_registry, request_id or "")
@@ -379,7 +436,7 @@ async def _run_single_task(
 
 async def _run_planned_execution(
     graph, swarm_config: SwarmConfig, registry: AgentRegistry,
-    *, store=None, request_id=None, tool_registry=None,
+    *, store=None, request_id=None, tool_registry=None, metrics=None,
 ) -> None:
     """Execute every task in a plan graph, retrying transient failures once
     per each task's TaskBudget, then aggregate results (Milestone 7).
@@ -391,7 +448,8 @@ async def _run_planned_execution(
     """
     # Bounded retries + validation happen inside the scheduler (M9).
     scheduler = _make_scheduler(
-        graph, swarm_config, registry, store=store, request_id=request_id
+        graph, swarm_config, registry,
+        store=store, request_id=request_id, metrics=metrics,
     )
     await scheduler.run()
     _flush_tool_calls(store, tool_registry, request_id or "")
@@ -450,6 +508,98 @@ def history(
                 )
     finally:
         store.close()
+
+
+def _fmt_hist(registry: MetricsRegistry, name: str, labels=None) -> str:
+    """Format one histogram's stats for the metrics report."""
+    s = registry.histogram_stats(name, labels)
+    return (
+        f"count={int(s['count'])} mean={s['mean']:.3f}s "
+        f"p50={s['p50']:.3f}s p95={s['p95']:.3f}s max={s['max']:.3f}s"
+    )
+
+
+@app.command()
+def metrics(
+    config: str = typer.Option(
+        "configs/swarm.yaml",
+        "--config",
+        "-c",
+        help="Path to the swarm YAML configuration file.",
+    ),
+) -> None:
+    """Show collected observability metrics (Milestone 11)."""
+    config_path = Path(config)
+    try:
+        swarm_config = load_config(config_path)
+    except ConfigError as exc:
+        console.print(f"[red]Configuration error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if not swarm_config.observability.enabled:
+        console.print("[yellow]Observability is disabled in configuration.[/yellow]")
+        return
+
+    registry = MetricsRegistry()
+    registry.load_snapshot(
+        load_metrics_file(swarm_config.observability.metrics_path)
+    )
+    snap = registry.snapshot()
+
+    console.print("Swarm metrics (Milestone 11):")
+    counters = snap.get("counter", {})
+    if not counters:
+        console.print("  No samples recorded yet — run `swarm ask` first.")
+        return
+
+    for key in sorted(counters):
+        console.print(f"  {key}: {counters[key]}")
+
+    for name in (
+        "app_startup_seconds",
+        "model_load_seconds",
+        "classification_latency_seconds",
+        "planning_latency_seconds",
+        "task_queue_wait_seconds",
+        "task_execution_seconds",
+        "scheduler_run_duration_seconds",
+        "request_duration_seconds",
+        "inference_latency_seconds",
+        "time_to_first_token_seconds",
+        "tokens_per_second",
+    ):
+        labels = {"model": swarm_config.model.id} if name in (
+            "model_load_seconds", "inference_latency_seconds",
+            "time_to_first_token_seconds", "tokens_per_second",
+        ) else None
+        series = (
+            _series_key_for(name, labels)
+            if labels
+            else None
+        )
+        if series is not None and series in snap.get("histogram", {}):
+            console.print(f"  {name}: {_fmt_hist(registry, name, labels)}")
+        elif labels is None and snap.get("histogram", {}).get(name):
+            console.print(f"  {name}: {_fmt_hist(registry, name)}")
+
+    for name in ("prompt_tokens_total", "completion_tokens_total",
+                 "total_tokens", "plan_tasks_total"):
+        summary = registry.get_summary(name)
+        if summary["count"]:
+            console.print(
+                f"  {name}: sum={int(summary['sum'])} "
+                f"count={int(summary['count'])} mean={summary['mean']:.1f}"
+            )
+
+    gauges = snap.get("gauge", {})
+    for key in sorted(gauges):
+        console.print(f"  {key}: {gauges[key]:.0f}")
+
+
+def _series_key_for(name: str, labels: dict) -> str:
+    from swarm.observability.metrics import _series_key
+
+    return _series_key(name, labels)
 
 
 def main() -> None:
