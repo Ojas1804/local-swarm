@@ -3,7 +3,9 @@
 Provides `swarm start`, `swarm status`, and `swarm ask` commands.
 
 Integrates the deterministic Router and Planner from swarm.core for
-routing straightforward requests and decomposing multi-step ones.
+routing straightforward requests and decomposing multi-step ones, and
+the TaskScheduler for executing plans through logical agents sharing
+one ModelProvider.
 """
 
 from __future__ import annotations
@@ -15,9 +17,17 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
+from swarm.agents.base import TaskStatus
+from swarm.agents.implementations.coder import Coder
+from swarm.agents.implementations.reasoner import Reasoner
+from swarm.agents.implementations.researcher import Researcher
+from swarm.agents.implementations.validator import Validator
+from swarm.agents.registry import AgentRegistry
 from swarm.app import SwarmApp
-from swarm.config.loader import ConfigError, load_config
+from swarm.config.loader import ConfigError, load_config, SwarmConfig
 from swarm.core import Planner, Router
+from swarm.core.executor import TaskExecutor
+from swarm.core.scheduler import TaskScheduler
 from swarm.inference.client import ModelProvider
 from swarm.inference.manager import ModelDownloadRefused
 from swarm.inference.types import Message
@@ -145,37 +155,6 @@ async def ask(
     except ConfigError as exc:
         console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
-    # Route through the deterministic classifier/planner
-    from swarm.agents.registry import AgentRegistry
-
-    registry = AgentRegistry()
-    router = Router(registry=registry)
-
-    decision = router.route(prompt)
-
-    if decision.needs_planning and decision.plan:
-        plan = decision.plan
-        console.print(
-            f"[blue]Multi-step request detected ({plan.classification.category}).[/blue]"
-        )
-        console.print(
-            f"[dim]Decomposed into {plan.total_tasks} tasks across "
-            f"{len(plan.independent_branches)} independent branches:[/dim]"
-        )
-        console.print(plan.summary())
-        console.print()
-    elif decision.is_routed and decision.agent:
-        console.print(
-            f"[blue]Routed to agent '{decision.agent.id}' "
-            f"(category: {decision.classification.category}, "
-            f"confidence: {decision.classification.confidence}).[/blue]"
-        )
-    elif not decision.is_routed:
-        console.print(
-            f"[yellow]'{decision.classification.category}' "
-            f"(confidence {decision.classification.confidence}): "
-            f"{decision.reasoning}[/yellow]"
-        )
 
     provider = ModelProvider(
         host=swarm_config.inference.host,
@@ -193,15 +172,52 @@ async def ask(
             )
             raise typer.Exit(code=1)
 
+        # One shared provider; four logical agents with independent prompts.
+        registry = AgentRegistry()
+        for agent_cls in (Researcher, Reasoner, Coder, Validator):
+            registry.register(agent_cls(provider))
+        router = Router(registry=registry)
+
+        decision = router.route(prompt)
+
+        if decision.needs_planning and decision.plan:
+            plan = decision.plan
+            console.print(
+                f"[blue]Multi-step request detected ({plan.classification.category}).[/blue]"
+            )
+            console.print(
+                f"[dim]Decomposed into {plan.total_tasks} tasks across "
+                f"{len(plan.independent_branches)} independent branches:[/dim]"
+            )
+            console.print(plan.summary())
+            console.print()
+            await _run_planned_execution(decision.plan.graph, swarm_config, registry)
+            return
+
+        if decision.is_routed and decision.task:
+            console.print(
+                f"[blue]Routed to agent '{decision.agent.id}' "
+                f"(category: {decision.classification.category}, "
+                f"confidence: {decision.classification.confidence}).[/blue]"
+            )
+            await _run_single_task(decision.task, swarm_config, registry)
+            return
+
+        if not decision.is_routed:
+            console.print(
+                f"[yellow]'{decision.classification.category}' "
+                f"(confidence {decision.classification.confidence}): "
+                f"{decision.reasoning}[/yellow]"
+            )
+
+        # Fallback (low confidence / unrouted): direct streaming response.
         console.print(f"[dim]Model:[/dim] {swarm_config.model.id}")
         console.print(f"[dim]Prompt:[/dim] {prompt}")
         console.print("[green]Response:[/green] ", end="")
 
         messages = [Message(role="user", content=prompt)]
-        full_response = ""
         async for delta in provider.stream(messages):
             console.print(delta, end="")
-            full_response += delta
 
         console.print()  # newline after streaming
         if provider.last_usage:
@@ -212,11 +228,138 @@ async def ask(
                 f"completion={usage['completion_tokens']}, "
                 f"total={usage['total_tokens']}"
             )
+    except typer.Exit:
+        raise
     except Exception as exc:  # noqa: BLE001
         console.print(f"\n[red]Inference error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
     finally:
         await provider.aclose()
+
+
+def _make_scheduler(
+    graph, swarm_config: SwarmConfig, registry: AgentRegistry
+) -> TaskScheduler:
+    """Build a scheduler for the given graph with config-derived limits."""
+    executor = TaskExecutor(registry)
+    scheduler = TaskScheduler(
+        executor,
+        max_concurrent_requests_per_model=(
+            swarm_config.scheduler.max_concurrent_requests_per_model
+        ),
+        default_timeout_seconds=float(swarm_config.scheduler.request_timeout_seconds),
+        graph=graph,
+    )
+    return scheduler
+
+
+async def _run_single_task(task, swarm_config: SwarmConfig, registry: AgentRegistry) -> None:
+    """Execute one routed task with bounded retries from its TaskBudget."""
+    from swarm.core.task_graph import TaskGraph
+
+    graph = TaskGraph()
+    graph.add_task(task)
+    scheduler = _make_scheduler(graph, swarm_config, registry)
+
+    budget = task.context.get("budget")
+    max_attempts = 1 + (getattr(budget, "max_retries", 0) or 0)
+
+    for attempt in range(1, max_attempts + 1):
+        if attempt > 1:
+            task.status = TaskStatus.PENDING
+            task.error = None
+            task.started_at = None
+            task.completed_at = None
+            task.result = None
+            console.print(f"[yellow]Retrying task ({attempt}/{max_attempts})...[/yellow]")
+
+        await scheduler.run()
+
+        if task.status == TaskStatus.COMPLETED:
+            break
+
+    console.print("[green]Response:[/green]")
+    if task.status == TaskStatus.COMPLETED and task.result:
+        console.print(task.result.output)
+    else:
+        console.print(f"[red]Task failed:[/red] {task.error or 'unknown error'}")
+        raise typer.Exit(code=1)
+
+
+async def _run_planned_execution(graph, swarm_config: SwarmConfig, registry: AgentRegistry) -> None:
+    """Execute every task in a plan graph, retrying transient failures once
+    per each task's TaskBudget, then aggregate outputs.
+
+    Aggregation here is deliberately simple (concatenate completed task
+    outputs in topological order); structured aggregation is Milestone 7.
+    """
+    scheduler = _make_scheduler(graph, swarm_config, registry)
+    await scheduler.run()
+
+    # Bounded retry pass for FAILED tasks, honoring TaskBudget.max_retries.
+    for attempt in range(1, 3):  # at most 2 retry passes
+        failed = [
+            t
+            for t in scheduler.tasks.values()
+            if t.status == TaskStatus.FAILED
+        ]
+        if not failed:
+            break
+        retryable = [
+            t
+            for t in failed
+            if (getattr(t.context.get("budget"), "max_retries", 0) or 0) >= attempt
+        ]
+        if not retryable:
+            break
+        for t in retryable:
+            t.status = TaskStatus.PENDING
+            t.error = None
+            t.started_at = None
+            t.completed_at = None
+            t.result = None
+            console.print(
+                f"[yellow]Retrying failed task '{t.description}' "
+                f"(attempt {attempt + 1})...[/yellow]"
+            )
+        await scheduler.run()
+
+    # Topological order via repeated ready-task extraction on completed tasks.
+    ordered: list = []
+    done_ids: set[str] = set()
+    remaining = {
+        tid: t for tid, t in scheduler.tasks.items() if t.status == TaskStatus.COMPLETED
+    }
+    while remaining:
+        progress = False
+        for tid, t in list(remaining.items()):
+            if all(dep in done_ids for dep in t.dependencies):
+                ordered.append(t)
+                done_ids.add(tid)
+                del remaining[tid]
+                progress = True
+        if not progress:
+            break
+
+    console.print("[green]Response:[/green]")
+    for t in ordered:
+        console.print(f"\n[bold]{t.description}[/bold] (agent: {t.agent_id or '?'})")
+        if t.result:
+            console.print(t.result.output)
+
+    failed = [t for t in scheduler.tasks.values() if t.status == TaskStatus.FAILED]
+    blocked = [t for t in scheduler.tasks.values() if t.status == TaskStatus.BLOCKED]
+    if failed:
+        console.print("\n[red]Failed tasks:[/red]")
+        for t in failed:
+            console.print(f"  - {t.description}: {t.error or 'unknown error'}")
+    if blocked:
+        console.print("[yellow]Blocked tasks:[/yellow]")
+        for t in blocked:
+            console.print(f"  - {t.description}: {t.error or 'blocked'}")
+
+    if not ordered:
+        raise typer.Exit(code=1)
 
 
 def main() -> None:
