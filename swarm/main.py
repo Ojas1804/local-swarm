@@ -38,7 +38,6 @@ from swarm.inference.client import ModelProvider
 from swarm.inference.manager import ModelDownloadRefused
 from swarm.inference.types import Message
 from swarm.memory.store import SwarmStore
-from swarm.observability.logging import configure_logging
 from swarm.observability.metrics import (
     MetricsRegistry,
     get_metrics,
@@ -59,21 +58,19 @@ console = Console()
 
 
 def _init_observability(swarm_config: SwarmConfig):
-    """Set up logging + metrics from config; returns the registry.
+    """Set up metrics from config; returns the registry.
 
-    When disabled, a throwaway registry is installed so recorders stay
-    cheap no-ops and nothing is flushed to disk.
+    Logging is intentionally NOT wired to stderr here so that JSON log
+    lines never pollute ``swarm ask`` (or any CLI) stdout/stderr.
+    Observability still works: metrics are recorded in-memory and flushed
+    to the configured metrics file on shutdown.  If you want structured
+    log files, set ``observability.log_file`` in swarm.yaml.
     """
     obs = swarm_config.observability
     if not obs.enabled:
         registry = MetricsRegistry()
         set_metrics(registry)
         return registry
-    configure_logging(
-        level=obs.log_level,
-        json_logs=obs.json_logs,
-        log_file=obs.log_file or None,
-    )
     registry = MetricsRegistry()
     set_metrics(registry)
     registry.load_snapshot(load_metrics_file(obs.metrics_path))

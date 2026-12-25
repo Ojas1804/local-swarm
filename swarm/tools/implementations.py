@@ -13,10 +13,14 @@ Security invariants:
 from __future__ import annotations
 
 import asyncio
+import html as _html_mod
 import os
+import re
+import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 from pydantic import Field
 
 from swarm.tools.base import Tool, ToolCategory, ToolContext
@@ -257,6 +261,45 @@ class TestRunnerTool(Tool):
         )
 
 
+def _parse_bing_html(html: str) -> list[tuple[str, str, str]]:
+    """Parse Bing HTML search results into (title, snippet, url) tuples."""
+    results: list[tuple[str, str, str]] = []
+    blocks = re.findall(r'<li class="b_algo".*?</li>', html, re.DOTALL)
+    for block in blocks:
+        h2_match = re.search(
+            r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.DOTALL
+        )
+        if not h2_match:
+            continue
+        href = h2_match.group(1)
+        title = re.sub(r"<[^>]+>", "", h2_match.group(2)).strip()
+        title = _html_mod.unescape(title)
+        # Decode Bing redirect URL (u= param is base64url-encoded target).
+        link = href
+        m = re.search(r"[?&]u=([^&]+)", href)
+        if m:
+            import base64
+
+            b64 = m.group(1)
+            # Add padding as needed.
+            b64 += "=" * (-len(b64) % 4)
+            try:
+                decoded = base64.urlsafe_b64decode(b64).decode("utf-8", errors="replace")
+                if decoded.startswith("http"):
+                    link = decoded
+            except Exception:
+                pass
+        # Snippet.
+        snippet = ""
+        p_match = re.search(r"<p[^>]*>(.*?)</p>", block, re.DOTALL)
+        if p_match:
+            snippet = re.sub(r"<[^>]+>", "", p_match.group(1)).strip()
+            snippet = _html_mod.unescape(snippet)
+        if title and link:
+            results.append((title, snippet, link))
+    return results
+
+
 class WebSearchTool(Tool):
     """Gather external information using the configured web search provider.
 
@@ -281,6 +324,35 @@ class WebSearchTool(Tool):
             raise PermissionError(
                 "web search is disabled; enable it in configuration to use"
             )
-        raise NotImplementedError(
-            "web search provider is not configured"
-        )
+        query = _require_str(inputs, "query")
+
+        url = "https://www.bing.com/search"
+        params = {"q": query}
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+            ),
+            "Accept": "text/html",
+        }
+
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            resp = await client.get(url, params=params, headers=headers)
+            resp.raise_for_status()
+            html = resp.text
+
+        results = _parse_bing_html(html)
+        if not results:
+            return "No web results found.", {"query": query}
+
+        lines: list[str] = [f"Web search results for: {query}\n"]
+        for i, (title, snippet, link) in enumerate(results[:5], 1):
+            lines.append(f"{i}. {title}")
+            if snippet:
+                lines.append(f"   {snippet}")
+            lines.append(f"   {link}\n")
+
+        return "\n".join(lines), {
+            "query": query,
+            "results": len(results),
+        }
