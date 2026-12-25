@@ -264,13 +264,15 @@ async def test_test_runner_requires_permission(workspace):
 
 
 @pytest.mark.asyncio
-async def test_web_search_disabled_by_default(workspace):
+async def test_web_search_enabled_by_default(workspace):
     tool = WebSearchTool()
+    assert tool.enabled is True
     result = await tool.execute(
         {"query": "anything"}, ctx(permissions={"web_search"}, workspace=workspace)
     )
+    # Enabled but no provider configured -> NotImplementedError
     assert result.status == ToolResultStatus.ERROR
-    assert "disabled" in (result.error or "")
+    assert "not configured" in (result.error or "")
 
 
 # ----------------------------------------------------------------------

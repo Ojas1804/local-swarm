@@ -61,11 +61,23 @@ def test_classifier_general_fallback():
 
 
 def test_classifier_multi_step_indicators():
-    """Requests with multi-step indicators should be flagged even in general category."""
+    """Requests with multi-step indicators in non-general categories are flagged."""
+    classifier = Classifier()
+    result = classifier.classify("First analyze this, then compare it with that, finally conclude")
+
+    # Non-general category with multi-step indicators -> is_multi_step True
+    assert result.is_multi_step is True
+    assert result.category != "general"
+
+
+def test_classifier_general_not_multi_step():
+    """General category requests are not flagged as multi-step by keyword patterns."""
     classifier = Classifier()
     result = classifier.classify("First do this, then do that, finally finish")
 
-    assert result.is_multi_step is True
+    # General category -> never multi-step from patterns alone
+    assert result.is_multi_step is False
+    assert result.category == "general"
 
 
 def test_classifier_confidence_range():

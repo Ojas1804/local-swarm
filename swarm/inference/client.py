@@ -119,7 +119,7 @@ class ModelProvider:
         try:
             resp = await client.post(
                 "/v1/chat/completions",
-                content=request.model_dump_json(),
+                content=request.model_dump_json(exclude_none=True),
                 headers={"Content-Type": "application/json"},
             )
         except httpx.TimeoutException as exc:
@@ -224,7 +224,7 @@ class ModelProvider:
         try:
             resp = await client.post(
                 "/v1/chat/completions",
-                content=request.model_dump_json(),
+                content=request.model_dump_json(exclude_none=True),
                 headers={"Content-Type": "application/json"},
             )
         except httpx.TimeoutException as exc:

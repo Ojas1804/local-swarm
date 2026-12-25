@@ -25,7 +25,13 @@ class Coder(InferenceAgent):
                 "You are a Coder agent. Your job is to generate and modify "
                 "code using permitted tools. You write clean, well-documented, "
                 "and correct code. Always consider edge cases, error handling, "
-                "and maintainability. Never suggest destructive operations."
+                "and maintainability. Never suggest destructive operations.\n\n"
+                "Tool guidance:\n"
+                "- Use `file_reader` to read existing code before modifying it.\n"
+                "- Use `file_writer` to create or update source files.\n"
+                "- Use `shell_executor` to run commands like `python file.py`.\n"
+                "- Use `test_runner` to run pytest and verify your code works.\n"
+                "- Always run tests after writing or modifying code."
             ),
             permissions={"read_files", "write_files", "run_tests", "run_shell"},
             model_provider=model_provider,

@@ -13,11 +13,16 @@ from __future__ import annotations
 import asyncio
 import signal
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
 
 from swarm.agents.base import TaskStatus
+from swarm.agents.implementations.base import (
+    _format_tool_result,
+    parse_tool_calls,
+)
 from swarm.agents.implementations.coder import Coder
 from swarm.agents.implementations.reasoner import Reasoner
 from swarm.agents.implementations.researcher import Researcher
@@ -30,6 +35,8 @@ from swarm.core.aggregator import ResultAggregator
 from swarm.core.executor import TaskExecutor
 from swarm.core.scheduler import TaskScheduler
 from swarm.inference.client import ModelProvider
+from swarm.inference.manager import ModelDownloadRefused
+from swarm.inference.types import Message
 from swarm.memory.store import SwarmStore
 from swarm.observability.logging import configure_logging
 from swarm.observability.metrics import (
@@ -39,9 +46,8 @@ from swarm.observability.metrics import (
     peak_rss_bytes,
     set_metrics,
 )
+from swarm.tools.base import ToolContext
 from swarm.tools.registry import build_default_registry
-from swarm.inference.manager import ModelDownloadRefused
-from swarm.inference.types import Message
 
 app = typer.Typer(
     name="swarm",
@@ -123,7 +129,7 @@ def _load_app(config_path: Path) -> SwarmApp:
 
 
 @app.command()
-async def start(
+def start(
     config: str = typer.Option(
         "configs/swarm.yaml",
         "--config",
@@ -133,6 +139,11 @@ async def start(
 ) -> None:
     """Start the swarm application and launch the MLX-LM inference server."""
     config_path = Path(config)
+    asyncio.run(_start_async(config_path))
+
+
+async def _start_async(config_path: Path) -> None:
+    """Async implementation of the `swarm start` command."""
     start_metrics = get_metrics()
     app_instance = _load_app(config_path)
 
@@ -213,7 +224,7 @@ def status(
 
 
 @app.command(name="ask")
-async def ask(
+def ask(
     prompt: str = typer.Argument(..., help="The request to send to the swarm."),
     config: str = typer.Option(
         "configs/swarm.yaml",
@@ -224,6 +235,11 @@ async def ask(
 ) -> None:
     """Send a request to the swarm and stream the model's response."""
     config_path = Path(config)
+    asyncio.run(_ask_async(prompt, config_path))
+
+
+async def _ask_async(prompt: str, config_path: Path) -> None:
+    """Async implementation of the `swarm ask` command."""
     try:
         swarm_config = load_config(config_path)
     except ConfigError as exc:
@@ -317,14 +333,87 @@ async def ask(
                 f"{decision.reasoning}[/yellow]"
             )
 
-        # Fallback (low confidence / unrouted): direct streaming response.
+        # Fallback (low confidence / unrouted): respond using the model
+        # with tool access so it can use file read, shell, web search, etc.
         console.print(f"[dim]Model:[/dim] {swarm_config.model.id}")
         console.print(f"[dim]Prompt:[/dim] {prompt}")
         console.print("[green]Response:[/green] ", end="")
 
-        messages = [Message(role="user", content=prompt)]
-        async for delta in provider.stream(messages):
-            console.print(delta, end="")
+        # Build a system prompt that tells the model about available tools.
+        registry_for_tools = tool_registry
+        catalog_lines = []
+        for tool in registry_for_tools.list_tools():
+            catalog_lines.append(
+                f"- {tool.name} (permission: {tool.permission}): {tool.description}"
+            )
+        tool_catalog = "\n".join(catalog_lines)
+
+        system_prompt = (
+            "You are a helpful assistant with access to tools. "
+            "You can read files, run shell commands, search the web, and run tests. "
+            "Always use tools when the user asks about current information, "
+            "files, system state, or anything you don't already know. "
+            "Never guess dates, times, or current events — use a tool instead. "
+            "\n\n"
+            "Available tools:\n"
+            f"{tool_catalog}\n"
+            "\n"
+            "To request a tool call, reply with a JSON block exactly like this:\n"
+            '{"tool_calls": [{"tool": "<tool_name>", "inputs": {}}]}\n'
+            "Only request one tool call per message unless you need multiple "
+            "independent results. After each tool result, continue or answer."
+        )
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ]
+
+        tool_calls_made: list[str] = []
+        try:
+            output = await provider.generate(
+                messages,
+                temperature=0.7,
+                max_tokens=2048,
+            )
+
+            # Bounded tool-call loop: the model can request tools, the
+            # runtime executes them, and the model gets the results back.
+            max_rounds = 3
+            for _round in range(max_rounds):
+                calls = parse_tool_calls(output)
+                if not calls:
+                    break
+                tool_calls_made.extend(c["tool"] for c in calls)
+                # Build tool context for permission enforcement.
+                tool_context = ToolContext(
+                    agent_id="fallback",
+                    task_id=request_id,
+                    permissions={"read_files", "write_files", "run_shell",
+                                 "run_tests", "web_search"},
+                    workspace=str(Path.cwd()),
+                    approved=False,
+                )
+                feedback_parts: list[str] = []
+                for call in calls:
+                    result = await registry_for_tools.call(
+                        call["tool"], call["inputs"], tool_context
+                    )
+                    feedback_parts.append(_format_tool_result(result))
+                feedback = "\n".join(feedback_parts)
+                messages.append({"role": "assistant", "content": output})
+                messages.append({"role": "tool", "content": feedback})
+                output = await provider.generate(
+                    messages,
+                    temperature=0.7,
+                    max_tokens=2048,
+                )
+
+            console.print(output, end="")
+
+        except Exception as exc:
+            console.print(f"\n[red]Inference error:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
 
         console.print()  # newline after streaming
         # Milestone 11: end-to-end request duration + memory gauge.

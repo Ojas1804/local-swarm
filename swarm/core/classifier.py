@@ -127,8 +127,11 @@ class Classifier:
                     f"Matched {matches} keyword(s) for '{category}' category"
                 )
 
-        # Check for multi-step indicators even if not flagged by category
-        if not best_multi_step:
+        # Check for multi-step indicators even if not flagged by category.
+        # General fallback requests are never treated as multi-step based
+        # on keyword patterns alone — they go through the tool-enabled
+        # fallback path instead.
+        if not best_multi_step and best_category != "general":
             for pattern in self._MULTI_STEP_PATTERNS:
                 if re.search(pattern, request_lower):
                     best_multi_step = True

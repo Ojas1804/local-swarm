@@ -126,7 +126,7 @@ def test_reasoner_agent():
     assert agent.id == "reasoner"
     assert "analysis" in agent.capabilities
     assert "reasoning" in agent.capabilities
-    assert agent.permissions == set()
+    assert agent.permissions == {"run_shell"}
 
 
 def test_coder_agent():

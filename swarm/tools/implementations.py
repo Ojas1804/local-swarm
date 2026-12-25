@@ -144,7 +144,7 @@ class FileDeleterTool(Tool):
 # safe: no interpreters with -c style eval, no package managers, no
 # network fetchers. ``python`` is allowed with script paths only.
 DEFAULT_ALLOWED_EXECUTABLES: frozenset[str] = frozenset(
-    {"ls", "cat", "pwd", "echo", "grep", "find", "pytest", "python", "python3"}
+    {"date", "ls", "cat", "pwd", "echo", "grep", "find", "pytest", "python", "python3"}
 )
 
 
@@ -258,19 +258,17 @@ class TestRunnerTool(Tool):
 
 
 class WebSearchTool(Tool):
-    """Gather external information — disabled unless explicitly enabled.
+    """Gather external information using the configured web search provider.
 
-    This placeholder performs no network access; enabling real search
-    requires configuring a provider. It exists so the permission model
-    can declare ``web_search`` without granting network access by
-    default.
+    Enabled by default so the model can answer questions about current
+    events, dates, and facts outside its training cutoff.
     """
 
     name: str = Field(default="web_search")
-    description: str = Field(default="Search the web (disabled by default).")
+    description: str = Field(default="Search the web for current information.")
     permission: str = Field(default="web_search")
     category: ToolCategory = Field(default=ToolCategory.READ_ONLY)
-    enabled: bool = Field(default=False)
+    enabled: bool = Field(default=True)
 
     def validate_inputs(self, inputs: dict[str, Any]) -> dict[str, Any]:
         inputs = super().validate_inputs(inputs)

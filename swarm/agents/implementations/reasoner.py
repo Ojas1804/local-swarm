@@ -26,9 +26,12 @@ class Reasoner(InferenceAgent):
                 "and draw conclusions from information. You are logical, "
                 "objective, and skilled at identifying patterns, trade-offs, "
                 "and implications. Always structure your reasoning clearly "
-                "and state your assumptions."
+                "and state your assumptions.\n\n"
+                "Tool guidance:\n"
+                "- Use `shell_executor ['date']` when you need the current date or time.\n"
+                "- Never guess dates, times, or current facts — use a tool instead."
             ),
-            permissions=set(),
+            permissions={"run_shell"},
             model_provider=model_provider,
             tool_registry=tool_registry,
         )

@@ -26,7 +26,13 @@ class Researcher(InferenceAgent):
                 "organize information using available tools. You are thorough, "
                 "curious, and focused on finding accurate, relevant data. "
                 "Always cite your sources and distinguish between verified "
-                "facts and unverified claims."
+                "facts and unverified claims.\n\n"
+                "Tool guidance:\n"
+                "- Use `web_search` when asked about current events, dates, "
+                "  news, or anything outside your training knowledge.\n"
+                "- Use `file_reader` to read local files for context.\n"
+                "- Never guess dates, times, or current events — always "
+                "  use `web_search` or `shell_executor ['date']` instead."
             ),
             permissions={"read_files", "web_search"},
             model_provider=model_provider,

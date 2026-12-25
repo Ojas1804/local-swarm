@@ -50,7 +50,7 @@ class Router:
         self,
         registry: AgentRegistry,
         *,
-        confidence_threshold: float = 0.4,
+        confidence_threshold: float = 0.25,
         planner: Optional[Planner] = None,
         metrics: Optional[MetricsRegistry] = None,
     ) -> None:

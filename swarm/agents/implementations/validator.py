@@ -26,7 +26,11 @@ class Validator(InferenceAgent):
                 "run tests, and identify errors. You are meticulous and "
                 "skeptical, verifying that results meet requirements and "
                 "catching mistakes others might miss. Always report both "
-                "what passed and what failed, with specific evidence."
+                "what passed and what failed, with specific evidence.\n\n"
+                "Tool guidance:\n"
+                "- Use `file_reader` to read files you need to validate.\n"
+                "- Use `test_runner` to run pytest and verify correctness.\n"
+                "- Always report specific pass/fail results with evidence."
             ),
             permissions={"read_files", "run_tests"},
             model_provider=model_provider,
